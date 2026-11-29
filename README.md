@@ -8,11 +8,21 @@
 
 ---
 
-# 枪林弹雨 V2
+# 枪林弹雨 V2（3D 版）
 
-一款网页射击对战游戏。前端是单文件 `index.html`，后端用 Cloudflare Pages Functions + D1 数据库提供账号、好友、在线状态与决斗邀请等真实联网能力。
+一款网页射击对战游戏。前端以 Three.js 渲染 3D 战场，后端用 Cloudflare Pages Functions + D1 数据库提供账号、好友、在线状态与决斗邀请等真实联网能力。
 
 > 作品仍在迭代中，仓库随开发进度同步。
+
+## 3D 渲染层（本次改造）
+
+战斗场景已由 2D Canvas 升级为 **Three.js 3D 渲染**，游戏逻辑（账号 / 好友 / 决斗 / 经济 / 关卡）完全不变。
+
+- **双 Canvas 叠层**：底层 `gl` canvas 由 Three.js 绘制 3D 战场（立体地形、士兵、武器、子弹、粒子、旗帜、掉落物、视差远山）；上层原 `cv` canvas 透明覆盖，继续绘制 HUD、菜单与按钮命中。
+- **零逻辑改动**：3D 层只读游戏状态（`player` / `enemies` / `tiles` 等），不修改任何数值；`update` / `step*` / 网络同步逻辑一行未动。
+- **性能**：实体全部对象池化，地形用 `InstancedMesh` 按可见列更新，避免每帧 GC。
+- **切换**：游戏中按 `F3` 可在 3D / 2D 之间实时切换，选择记入 localStorage。Three.js 加载失败时自动回落原始 2D，不影响可玩性。
+- **文件**：`battle3d.js`（3D 渲染模块）、`vendor/three.min.js`（本地 Three.js r149，离线可用）。
 
 ## 玩法与系统
 
@@ -26,8 +36,10 @@
 ## 目录结构
 
 ```
-index.html              游戏主体（单文件，内联 CSS/JS）
-functions/api/          Cloudflare Pages Functions，21 个接口
+index.html              游戏主体（单文件，内联 CSS/JS + 3D 桥接层）
+battle3d.js             Three.js 3D 渲染模块（只读游戏状态）
+vendor/three.min.js     本地 Three.js r149（离线可用）
+functions/api/          Cloudflare Pages Functions，20 个路由接口
   _auth.js              共享鉴权：SHA-256 加盐密码 + 无状态签名 token
   login.js / register.js / profile.js / logout.js / me.js
   friends*.js / friend-*.js        好友
@@ -54,7 +66,19 @@ wrangler pages dev .
 
 ## 技术栈
 
-原生 HTML / CSS / JavaScript（无前端框架）+ Cloudflare Pages Functions + D1(SQLite) + Web Crypto API。
+原生 HTML / CSS / JavaScript（无前端框架）+ **Three.js r149（3D 渲染）** + Cloudflare Pages Functions + D1(SQLite) + Web Crypto API。
+
+## 本地运行 3D 版
+
+3D 版依赖 ES 脚本加载，需通过 HTTP 打开（直接双击 `file://` 时浏览器会阻止 `battle3d.js` 加载，将自动回落到 2D）：
+
+```bash
+# 在项目目录任意静态服务器均可，例如
+python -m http.server 8000
+# 浏览器打开 http://localhost:8000/index.html
+```
+
+进入战斗后按 `F3` 切换 3D / 2D 渲染对比。
 
 ## 迭代记录
 
