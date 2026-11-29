@@ -31,7 +31,9 @@
     scopeY: 0.19,            // 镜筒中心相对枪组的高度（开镜对齐用）
     weaponTipT: 0, weaponTip: '',
     mats: {}, sceneObjs: [],
-    hitMark: 0, killCount: 0, elapsed: 0,
+    hitMark: 0, hitKill: 0, hitDmg: 0, hitDmgT: 0, killCount: 0, elapsed: 0,
+    bloods: [], bloodGeo: null,
+    pointerLocked: false, lockWanted: false,
     spawnT: 0, maxEnemies: 6,
     dom: null,
     lastT: 0
@@ -41,10 +43,35 @@
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
   function rnd() { return Math.random(); }
   function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
-  // 隐藏/显示鼠标光标：战斗时隐藏，暂停/退出时恢复
+  // 隐藏/显示鼠标光标：战斗时全页面隐藏，暂停/退出时恢复
   function cursor(hide) {
-    try { document.body.style.cursor = hide ? 'none' : ''; } catch (e) {}
-    if (T.canvas) { try { T.canvas.style.cursor = hide ? 'none' : ''; } catch (e) {} }
+    var c = hide ? 'none' : '';
+    try {
+      document.documentElement.style.cursor = c;
+      document.body.style.cursor = c;
+      var ids = ['cv', 'stage', 'wrap', 'tpsgl', 'gl'];
+      for (var i = 0; i < ids.length; i++) {
+        var el = document.getElementById(ids[i]);
+        if (el) el.style.cursor = c;
+      }
+      if (T.canvas) T.canvas.style.cursor = c;
+    } catch (e) {}
+  }
+  // 指针锁定：锁定后鼠标移动只产生增量，不再受窗口边界限制
+  function requestLock() {
+    if (!T.active || T.paused || !T.canvas || document.pointerLockElement === T.canvas) return;
+    T.lockWanted = true;
+    try {
+      var p = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+  function releaseLock() {
+    T.lockWanted = false;
+    try {
+      var ex = document.exitPointerLock && document.exitPointerLock();
+      if (ex && ex.catch) ex.catch(function () {});
+    } catch (e) {}
   }
 
   function mat(color, rough, metal) {
@@ -241,9 +268,10 @@
     box(0.2, 0.14, 0.22, dark, 0, -0.42, 0.06, armL);
     box(0.2, 0.14, 0.22, dark, 0, -0.42, 0.06, armR);
 
-    box(0.42, 0.42, 0.4, skin, 0, 1.62, 0.02, grp);
+    var headBox = box(0.42, 0.42, 0.4, skin, 0, 1.62, 0.02, grp);
+    headBox.userData.part = 'head';
     var helmet = new THREE.Mesh(new THREE.SphereGeometry(0.27, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6), helm);
-    helmet.position.set(0, 1.78, 0.02); helmet.castShadow = true; grp.add(helmet);
+    helmet.position.set(0, 1.78, 0.02); helmet.castShadow = true; helmet.userData.part = 'head'; grp.add(helmet);
     box(0.44, 0.06, 0.42, dark, 0, 1.68, 0.06, grp);
     box(0.42, 0.12, 0.06, mat('#1e2a2c', 0.3, 0.35), 0, 1.62, 0.24, grp);
 
@@ -252,7 +280,22 @@
     box(0.28, 0.06, 0.07, metal, 0.82, 0.02, 0, gunPivot);
     box(0.14, 0.22, 0.11, dark, 0.3, -0.16, 0, gunPivot);
 
-    grp.userData = { cloth: cloth, helm: helm, legL: legL, legR: legR, gunPivot: gunPivot, armL: armL, armR: armR };
+    // 命中盒：略大于模型本体，保证瞄准射击能稳定判定；不写颜色不写深度，画面不可见
+    var hitMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+    // 命中盒只包躯干与腿，头部留给头盔/头部模型，便于识别爆头
+    var hitbox = new THREE.Mesh(new THREE.BoxGeometry(1.12, 1.5, 0.92), hitMat);
+    hitbox.position.set(0, 0.75, 0);
+    hitbox.userData.part = 'body';
+    grp.add(hitbox);
+
+    var flashMats = [];
+    grp.traverse(function (o) {
+      if (o.isMesh && o.material && o.material.isMeshStandardMaterial && flashMats.indexOf(o.material) < 0) flashMats.push(o.material);
+    });
+    grp.userData = {
+      cloth: cloth, helm: helm, legL: legL, legR: legR, gunPivot: gunPivot,
+      armL: armL, armR: armR, flashMats: flashMats
+    };
     return grp;
   }
 
@@ -335,7 +378,7 @@
     var e = {
       mesh: makeSoldier(['#6f7a4a', '#7a7050', '#5a6a5a', '#7a6048'][Math.floor(rnd() * 4)]),
       hp: 100, maxHp: 100, fireT: 600 + rnd() * 1800,
-      walk: rnd() * 6, dead: false, deadT: 0,
+      walk: rnd() * 6, dead: false, deadT: 0, hitT: 0,
       strafe: (rnd() - 0.5) * 2
     };
     // 在玩家前方远处生成
@@ -363,9 +406,11 @@
     T.player.hp = T.player.maxHp = 1000;
     T.reloadT = 0; T.fireT = 0; T.inspecting = 0; T.classicInspect = 0; T.ads = false;
     T.mouseDown = false; T.recoil = 0; T.killCount = 0; T.elapsed = 0;
-    T.hitMark = 0; T.spawnT = 0; T.paused = false; T.firstPerson = false;
-    T.weaponTipT = 0; T.pauseSub = '';
+    T.hitMark = 0; T.hitKill = 0; T.hitDmg = 0; T.hitDmgT = 0;
+    T.spawnT = 0; T.paused = false; T.firstPerson = false;
+    T.weaponTipT = 0; T.viewTipT = 0; T.pauseSub = '';
     T.lastMX = null; T.lastMY = null;   // 重置鼠标增量基准，防止视角跳变
+    clearBlood();
     T.ammo = weaponDef().mag; T.reserve = 180;
     killAllEnemies();
     for (var i = 0; i < 4; i++) spawnEnemy();
@@ -373,12 +418,8 @@
     T.canvas.style.display = 'block';
     if (T.bodyMesh) T.bodyMesh.visible = true;
     updateGunModel();
-    // 指针锁定：headless 环境会失败，静默忽略
-    try {
-      var pl = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
-      if (pl && pl.catch) pl.catch(function () {});
-    } catch (e) {}
-    cursor(true);   // 战斗开始后隐藏鼠标
+    cursor(true);   // 战斗开始后全页面隐藏鼠标
+    requestLock();  // 锁定指针；若浏览器拒绝则保持增量模式，点击画面可再次锁定
   }
 
   function stop() {
@@ -387,11 +428,9 @@
     T.lastMX = null; T.lastMY = null;
     T.canvas.style.display = '';
     if (T.bodyMesh) T.bodyMesh.visible = false;
+    clearBlood();
     cursor(false);
-    try {
-      var ex = document.exitPointerLock && document.exitPointerLock();
-      if (ex && ex.catch) ex.catch(function () {});
-    } catch (e) {}
+    releaseLock();
   }
 
   /* ---------- 输入 ---------- */
@@ -428,11 +467,33 @@
       else if (e.button === 0) T.mouseDown = false;
     });
     window.addEventListener('contextmenu', function (e) { if (T.active) e.preventDefault(); });
+
+    // 指针锁定状态：ESC / 失焦导致解锁时自动暂停并恢复鼠标；重新锁定时隐藏鼠标
+    document.addEventListener('pointerlockchange', function () {
+      T.pointerLocked = document.pointerLockElement === T.canvas;
+      if (!T.active) return;
+      if (T.pointerLocked) {
+        cursor(true);
+        T.lastMX = null; T.lastMY = null;
+      } else if (!T.paused) {
+        // 浏览器按 ESC 会先解除锁定，keydown 可能不会送到页面；这里兜底打开暂停菜单
+        pause();
+      }
+    });
+    document.addEventListener('pointerlockerror', function () {
+      T.pointerLocked = false;   // 锁定失败时退回增量模式，仍可在游戏区连续转向
+    });
+    // 鼠标进入游戏区域后点击即可持续锁定旋转，直到 ESC 解锁
+    var stage = document.getElementById('stage');
+    if (stage) stage.addEventListener('mousedown', function () {
+      if (T.active && !T.paused && !T.pointerLocked) requestLock();
+    }, true);
+
     window.addEventListener('mousemove', function (e) {
       if (!T.active || T.paused) return;
       var dx, dy;
-      if (document.pointerLockElement) {
-        // 锁定指针：直接用浏览器给出的增量，停即停
+      if (document.pointerLockElement === T.canvas) {
+        // 锁定指针：直接用浏览器给出的增量，停即停且不会撞窗口边缘
         dx = e.movementX || 0; dy = e.movementY || 0;
       } else {
         // 未锁指针：用「本次坐标 - 上次坐标」增量，绝不用相对中心的绝对位置，
@@ -519,10 +580,7 @@
     T.keys = {}; T.mouseDown = false; T.ads = false;
     T.lastMX = null; T.lastMY = null;
     cursor(false);                       // 恢复鼠标光标，供菜单选择
-    try {
-      var ex = document.exitPointerLock && document.exitPointerLock();
-      if (ex && ex.catch) ex.catch(function () {});
-    } catch (e) {}
+    releaseLock();                       // 解锁指针，ESC 后鼠标可见可选菜单
   }
   function resume() {
     if (!T.active || !T.paused) return;
@@ -530,10 +588,7 @@
     T.pauseSub = '';
     T.lastMX = null; T.lastMY = null;
     cursor(true);
-    try {
-      var pl = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
-      if (pl && pl.catch) pl.catch(function () {});
-    } catch (e) {}
+    requestLock();
   }
   function togglePause() {
     if (!T.active) return;
@@ -575,29 +630,31 @@
 
     var muzzleWorld = new THREE.Vector3();
     T.viewGun.userData.muzzle.getWorldPosition(muzzleWorld);
+    // 射线从相机（准心）出发，保证「瞄哪打哪」；曳光弹仍从枪口画出
+    var camOrigin = new THREE.Vector3(), aimDir = new THREE.Vector3();
+    T.camera.getWorldPosition(camOrigin);
+    T.camera.getWorldDirection(aimDir); aimDir.normalize();
+
+    var targets = [];
+    for (var e = 0; e < T.enemies.length; e++) if (!T.enemies[e].dead) targets.push(T.enemies[e].mesh);
 
     var pellets = w.pellets || 1;
     for (var i = 0; i < pellets; i++) {
       var spread = (T.ads ? w.spread * 0.28 : w.spread) * (1 + T.recoil * 0.5);
-      var dir = new THREE.Vector3(0, 0, -1).applyQuaternion(T.camera.quaternion);
+      var dir = aimDir.clone();
       dir.x += (rnd() - 0.5) * spread * 2;
       dir.y += (rnd() - 0.5) * spread * 2;
       dir.normalize();
 
-      var ray = new THREE.Raycaster(muzzleWorld, dir, 0, w.range || 600);
-      var targets = [];
-      for (var e = 0; e < T.enemies.length; e++) if (!T.enemies[e].dead) targets.push(T.enemies[e].mesh);
+      var ray = new THREE.Raycaster(camOrigin, dir, 0, w.range || 600);
       var hits = ray.intersectObjects(targets, true);
-
-      var end = muzzleWorld.clone().add(dir.clone().multiplyScalar(w.range || 600));
+      var end = camOrigin.clone().add(dir.clone().multiplyScalar(w.range || 600));
       if (hits.length) {
         end = hits[0].point;
-        var obj = hits[0].object;
-        while (obj && !obj.userData.hpMark && obj.parent) obj = obj.parent;
-        // 通过 mesh 引用找到敌人
+        var hitObj = hits[0].object;
         for (var k = 0; k < T.enemies.length; k++) {
-          if (T.enemies[k].mesh === obj || isChildOf(obj, T.enemies[k].mesh)) {
-            damageEnemy(T.enemies[k], w.dmg);
+          if (isChildOf(hitObj, T.enemies[k].mesh)) {
+            damageEnemy(T.enemies[k], w.dmg, hitObj, hits[0].point);
             break;
           }
         }
@@ -606,27 +663,68 @@
     }
 
     setMag(magCount() - 1);
-    addReserve(0);
     T.fireT = w.rate || 130;
     T.recoil = Math.min(1, T.recoil + (T.ads ? 0.08 : 0.14));
-    T.hitMark = Math.max(T.hitMark, 0);
-    if (g('SFX') && g('SFX').shoot) g('SFX').shoot(T.weapon);
+    var S = g('SFX');
+    if (S) {
+      if (T.weapon === 'mg' && S.mg) S.mg();
+      else if (T.weapon === 'shotgun' && S.sg) S.sg();
+      else if (T.weapon === 'rocket' || T.weapon === 'urocket' || T.weapon === 'sniper') { if (S.rl) S.rl(); }
+      else if (S.shot) S.shot();
+    }
   }
   function isChildOf(child, parent) {
     var p = child;
     while (p) { if (p === parent) return true; p = p.parent; }
     return false;
   }
-  function damageEnemy(e, dmg) {
-    if (e.dead) return;
-    e.hp -= dmg * (g('bulletTierOf') ? 1 : 1);
-    T.hitMark = 130;
+  // 伤害值沿用游戏设定：dmg 为敌人最大血量的百分比（TPS 敌人满血 100）
+  function damageEnemy(e, dmg, hitObj, point) {
+    if (e.dead) return false;
+    var head = !!(hitObj && hitObj.userData && hitObj.userData.part === 'head');
+    var applied = Math.max(1, Math.round(dmg * (head ? 2 : 1)));
+    e.hp -= applied;
+    e.hitT = 260;
+    T.hitMark = 180; T.hitKill = 0; T.hitDmg = applied; T.hitDmgT = 620;
+    spawnBlood(point, head ? 1.5 : 1);
+    if (g('beep')) g('beep')(head ? 760 : 190, 0.045, 'square', head ? 0.06 : 0.045);
     if (e.hp <= 0) {
-      e.dead = true; e.deadT = 0; T.killCount++;
+      e.hp = 0; e.dead = true; e.deadT = 0; T.killCount++;
+      T.hitMark = 320; T.hitKill = 520;
+      spawnBlood(point, 2.6);
+      if (g('SFX') && g('SFX').die) g('SFX').die();
       var p = g('player'); if (p) p.coins += 2;
-    } else {
-      e.mesh.userData.cloth.color.offsetHSL(0, 0, 0.12);
     }
+    return true;
+  }
+
+  // 命中血花：命中点局部爆开、受重力下坠并淡出
+  function spawnBlood(point, scale) {
+    if (!point) return;
+    if (!T.bloodGeo) T.bloodGeo = new THREE.SphereGeometry(0.055, 5, 4);
+    if (T.bloods.length > 110) return;
+    var n = Math.min(12, Math.max(4, Math.round(6 * scale)));
+    for (var i = 0; i < n; i++) {
+      var m = new THREE.Mesh(T.bloodGeo, new THREE.MeshBasicMaterial({
+        color: i % 4 === 0 ? '#c43428' : '#791410', transparent: true, opacity: 0.94, depthWrite: false
+      }));
+      m.position.copy(point);
+      m.scale.setScalar(0.6 + rnd() * 0.9 * scale);
+      T.scene.add(m);
+      T.bloods.push({
+        mesh: m, life: 520 + rnd() * 280, max: 800,
+        vx: (rnd() - 0.5) * 3.6 * scale,
+        vy: (0.6 + rnd() * 2.4) * scale,
+        vz: (rnd() - 0.5) * 3.6 * scale
+      });
+    }
+  }
+  function clearBlood() {
+    for (var i = 0; i < T.bloods.length; i++) {
+      T.scene.remove(T.bloods[i].mesh);
+      T.bloods[i].mesh.material.dispose();
+    }
+    T.bloods.length = 0;
   }
 
   function spawnTracer(from, to, color) {
@@ -648,6 +746,8 @@
     T.elapsed += dt;
     if (T.fireT > 0) T.fireT -= dt;
     if (T.hitMark > 0) T.hitMark -= dt;
+    if (T.hitKill > 0) T.hitKill -= dt;
+    if (T.hitDmgT > 0) T.hitDmgT -= dt;
     if (T.inspecting > 0) T.inspecting -= dt;
     if (T.classicInspect > 0) T.classicInspect -= dt;
     if (T.viewTipT > 0) T.viewTipT -= dt;
@@ -776,6 +876,17 @@
       tr.mesh.material.opacity = Math.max(0, tr.life / tr.max);
       if (tr.life <= 0) { T.scene.remove(tr.mesh); tr.mesh.geometry.dispose(); tr.mesh.material.dispose(); T.tracers.splice(i, 1); }
     }
+    // 血花物理与淡出
+    for (var bi = T.bloods.length - 1; bi >= 0; bi--) {
+      var bl = T.bloods[bi]; bl.life -= dt;
+      bl.vy -= dt * 0.009;
+      bl.mesh.position.x += bl.vx * dt / 1000;
+      bl.mesh.position.y += bl.vy * dt / 1000;
+      bl.mesh.position.z += bl.vz * dt / 1000;
+      if (bl.mesh.position.y < 0.05) { bl.mesh.position.y = 0.05; bl.vy = 0; bl.vx *= 0.7; bl.vz *= 0.7; }
+      bl.mesh.material.opacity = Math.max(0, Math.min(0.94, bl.life / bl.max));
+      if (bl.life <= 0) { T.scene.remove(bl.mesh); bl.mesh.material.dispose(); T.bloods.splice(bi, 1); }
+    }
 
     // 水面流动
     if (T.mats.sea && T.mats.sea.map) T.mats.sea.map.offset.x += dt * 0.00002;
@@ -803,10 +914,24 @@
       var ang = Math.atan2(dx, dz);
       m.rotation.y = ang;
 
-      // 追击 / 侧移
+      // 受击反馈：全身瞬间泛红 + 后仰，随后恢复
+      var flash = 0;
+      if (e.hitT > 0) {
+        e.hitT -= dt;
+        flash = Math.max(0, e.hitT / 260);
+      }
+      m.rotation.x = -0.20 * flash;
+      var fm = m.userData.flashMats || [];
+      for (var fi = 0; fi < fm.length; fi++) {
+        fm[fi].emissive.setRGB(0.62 * flash, 0.035 * flash, 0.02 * flash);
+      }
+
+      // 追击 / 侧移（受击瞬间停顿，让反馈更清晰）
       var move = 0;
-      if (dist > 13) move = 1;
-      else if (dist < 7) move = -0.6;
+      if (flash <= 0) {
+        if (dist > 13) move = 1;
+        else if (dist < 7) move = -0.6;
+      }
       var vx = Math.sin(ang) * move * 3.4 * dt / 1000 + Math.cos(ang) * e.strafe * 1.4 * dt / 1000;
       var vz = Math.cos(ang) * move * 3.4 * dt / 1000 - Math.sin(ang) * e.strafe * 1.4 * dt / 1000;
       m.position.x = clamp(m.position.x + vx, -58, 58);
@@ -819,7 +944,7 @@
 
       // 开火
       e.fireT -= dt;
-      if (e.fireT <= 0 && dist < 34) {
+      if (flash <= 0 && e.fireT <= 0 && dist < 34) {
         e.fireT = 900 + rnd() * 1400;
         if (rnd() < 0.72) {
           var from = new THREE.Vector3(m.position.x, 1.35, m.position.z);
@@ -887,16 +1012,26 @@
       rr(cx - 1, cy - gap - 8, 2, 7, '#e8e0c0'); rr(cx - 1, cy + gap + 1, 2, 7, '#e8e0c0');
       rr(cx - 1, cy - 1, 2, 2, '#e0523c');
     }
-    // 命中标记
+    // 命中标记：普通命中红色 X，击杀放大成金色 X + 击杀提示
     if (T.hitMark > 0) {
-      ctx.strokeStyle = '#e0523c'; ctx.lineWidth = 2;
+      var kill = T.hitKill > 0;
+      var spread = kill ? 16 : 10, len = kill ? 7 : 6;
+      ctx.strokeStyle = kill ? '#ffd257' : '#ff5a3c'; ctx.lineWidth = kill ? 3 : 2;
       var hx = VW / 2, hy = VH / 2;
       ctx.beginPath();
-      ctx.moveTo(hx - 10, hy - 10); ctx.lineTo(hx - 4, hy - 4);
-      ctx.moveTo(hx + 10, hy - 10); ctx.lineTo(hx + 4, hy - 4);
-      ctx.moveTo(hx - 10, hy + 10); ctx.lineTo(hx - 4, hy + 4);
-      ctx.moveTo(hx + 10, hy + 10); ctx.lineTo(hx + 4, hy + 4);
+      ctx.moveTo(hx - spread, hy - spread); ctx.lineTo(hx - spread + len, hy - spread + len);
+      ctx.moveTo(hx + spread, hy - spread); ctx.lineTo(hx + spread - len, hy - spread + len);
+      ctx.moveTo(hx - spread, hy + spread); ctx.lineTo(hx - spread + len, hy + spread - len);
+      ctx.moveTo(hx + spread, hy + spread); ctx.lineTo(hx + spread - len, hy + spread - len);
       ctx.stroke();
+      if (kill) txt('击 杀', hx, hy - 34, '#ffd257', 16, 'center');
+    }
+    // 命中伤害数字
+    if (T.hitDmgT > 0) {
+      var da = Math.min(1, T.hitDmgT / 620);
+      ctx.globalAlpha = da;
+      txt('-' + T.hitDmg, VW / 2 + 26, VH / 2 - 24 - (1 - da) * 22, '#ffb066', 15, 'left');
+      ctx.globalAlpha = 1;
     }
 
     // 血量（左下）
@@ -935,7 +1070,10 @@
     if (T.weaponTipT > 0) txt(T.weaponTip, VW / 2, 88, '#f0c060', 16, 'center');
 
     if (!T.paused) {
-      txt('WASD 移动 · Shift 疾跑 · T 视角 · 1/2/3 或滚轮选枪 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · ESC 暂停', VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
+      var hint = T.pointerLocked
+        ? 'WASD 移动 · Shift 疾跑 · T 视角 · 数字键/滚轮选枪 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · ESC 暂停'
+        : '点击画面锁定鼠标 · 鼠标持续转向直到 ESC · 左键开火 · 右键开镜';
+      txt(hint, VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
     } else {
       drawPauseMenu(ctx, txt, rr);
     }
@@ -1032,6 +1170,28 @@
     resume: resume,
     togglePause: togglePause,
     clickPause: handlePauseClick,
+    enemyInfo: function () {
+      return T.enemies.map(function (e) {
+        return { hp: Math.round(e.hp), dead: e.dead, x: +e.mesh.position.x.toFixed(2), z: +e.mesh.position.z.toFixed(2), hitT: Math.round(e.hitT) };
+      });
+    },
+    aimAtEnemy: function (i) {
+      var e = T.enemies[i || 0]; if (!e || e.dead) return false;
+      var p = e.mesh.position;
+      T.player.yaw = Math.atan2(p.x - T.player.x, -(p.z - T.player.z));
+      T.player.pitch = Math.atan2(1.15 - 1.62, Math.sqrt((p.x - T.player.x) * (p.x - T.player.x) + (p.z - T.player.z) * (p.z - T.player.z)));
+      // 迭代修正越肩相机偏移，使屏幕中心射线落到敌人身上
+      for (var it = 0; it < 10; it++) {
+        update(0);
+        var cp = new THREE.Vector3(); T.camera.getWorldPosition(cp);
+        var want = new THREE.Vector3(p.x, 1.15, p.z).sub(cp).normalize();
+        var cur = new THREE.Vector3(); T.camera.getWorldDirection(cur);
+        T.player.yaw += Math.atan2(want.x, -want.z) - Math.atan2(cur.x, -cur.z);
+        T.player.pitch += Math.asin(clamp(want.y, -1, 1)) - Math.asin(clamp(cur.y, -1, 1));
+      }
+      update(0);
+      return true;
+    },
     inspect: function () { T.inspecting = 1600; },
     ads: function (v) { T.ads = !!v; },
     move: function (code, v) { T.keys[code] = !!v; },
@@ -1041,6 +1201,8 @@
         x: T.player.x, z: T.player.z, ads: T.ads,
         paused: T.paused, firstPerson: T.firstPerson,
         enemies: T.enemies.length, kills: T.killCount,
+        hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
+        bloods: T.bloods.length, pointerLocked: T.pointerLocked,
         mag: magCount(), reloadT: Math.round(T.reloadT), inspecting: Math.round(T.inspecting),
         classicInspect: Math.round(T.classicInspect), pauseBtns: T.pauseBtns.length,
         weapon: T.weapon, slot: T.slot, loadout: T.loadout.slice(), scopeY: T.scopeY,
