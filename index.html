@@ -25,7 +25,7 @@
 </style>
 </head>
 <body>
-<div id="wrap"><div id="stage"><canvas id="gl"></canvas><canvas id="tpsgl"></canvas><canvas id="cv" width="960" height="540"></canvas><div id="modeBadge">3D 模式 · F3 切换</div></div></div>
+<div id="wrap"><div id="stage"><canvas id="gl"></canvas><canvas id="tpsgl"></canvas><canvas id="cv" width="960" height="540"></canvas><div id="modeBadge">3D 模式</div></div></div>
 <script>
 "use strict";
 
@@ -63,15 +63,7 @@ window.addEventListener('keydown', function (e) {
     }
     return;
   }
-  // F3：切换 3D / 2D 渲染（全局，任何界面可用）
-  if (e.code === 'F3') {
-    e.preventDefault();
-    if (window.Battle3D && Battle3D.ready) {
-      var on = Battle3D.toggle();
-      try { localStorage.setItem('gf_3d', on ? '1' : '0'); } catch (err) {}
-    }
-    return;
-  }
+  // 3D 为唯一渲染模式，不再提供 2D 切换
   // 登录 / 好友搜索：画布内文本输入
   if (state === 'login' || state === 'friends') {
     if (e.key === 'Escape') {
@@ -2473,21 +2465,20 @@ function syncBattleLayer() {
   var gl = document.getElementById('gl');
   var badge = document.getElementById('modeBadge');
   if (!gl) return;
-  var active = isBattleState() && window.Battle3D && Battle3D.ready && Battle3D.enabled;
+  var active = isBattleState() && window.Battle3D && Battle3D.ready;
   gl.style.display = active ? 'block' : 'none';
   if (badge) {
-    var mode3d = window.Battle3D && Battle3D.ready && Battle3D.enabled;
-    badge.textContent = mode3d ? '3D 模式 · F3 切换' : '2D 模式 · F3 切换';
+    badge.textContent = '3D 模式';
     badge.style.display = (active || state === 'home') ? 'block' : 'none';
   }
 }
-// 战场绘制：3D 模式用 Three.js 画实体，2D canvas 只叠加文字信息层；否则走原始 2D
+// 战场绘制：固定用 Three.js 画 3D 实体，2D canvas 只叠加文字信息层
 function drawBattleWorld() {
-  if (window.Battle3D && Battle3D.ready && Battle3D.enabled) {
+  if (window.Battle3D && Battle3D.ready) {
     Battle3D.render();
     drawWorldInfo();            // 血条 / 名字 / 掉落标签 / 准星等文字信息
   } else {
-    drawWorld();                // 原始纯 2D 战场
+    drawWorld();                // 3D 初始化失败时的兜底（正常不会出现）
   }
 }
 // 3D 模式下的 2D 信息层：从 drawWorld 中抽出的纯文字 / 血条部分（不含实体几何）
@@ -3821,8 +3812,8 @@ var MANUAL_PAGES = [
     '撤离点有红旗每 10 秒召唤敌兵，沿途清剿'
   ]},
   { t: '第 4 页 · 模式与社交', lines: [
-    '3D 战术行动：大厅第一项，WASD 移动 + 鼠标转视角（右移向右）',
-    'TPS：T 切第一/越肩视角，1/2/3 或滚轮在武器栏已装备的枪间切换',
+    '横版战斗固定 3D 渲染（无 2D 切换）；3D 战术行动：大厅第一项',
+    'TPS：T 切第一/越肩视角，鼠标转视角停即停无惯性，1-9 或滚轮选全部 9 把枪',
     '右键开镜（镜筒在枪上方、对准准星），左键开火、R 换弹',
     'V 快速检视、J 经典检视（左→右→拉枪栓），ESC 暂停可选武器/菜单',
     '战役：多关卡推进，向东坚守旗杆 10 秒登机撤离',
@@ -4944,12 +4935,10 @@ TH = Object.assign({}, BASE, LEVELS[0].theme);
 genWorld(0);
 player = newPlayer();
 stats = { kills: 0, deaths: 0, killStreak: 0, shots: 0 };
-// 初始化 3D 渲染层（失败则自动回落原始 2D，不影响游戏）
+// 初始化 3D 渲染层（3D 为唯一模式；仅当 WebGL 不可用才兜底原始 2D）
 if (window.Battle3D) {
-  try {
-    Battle3D.init();
-    try { var _3d = localStorage.getItem('gf_3d'); if (_3d === '0') Battle3D.enabled = false; } catch (e2) {}
-  } catch (e3) { console.warn('3D 渲染初始化失败，使用 2D 模式', e3); }
+  try { Battle3D.init(); }
+  catch (e3) { console.warn('3D 渲染初始化失败，使用 2D 兜底', e3); }
 }
 // 初始化越肩 TPS 引擎（与横版 Battle3D 共用 #gl canvas，互斥使用）
 if (window.TPS3D) {

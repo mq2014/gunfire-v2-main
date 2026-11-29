@@ -22,6 +22,7 @@
     player: { x: 0, z: 0, yaw: 0, pitch: 0, hp: 1000, maxHp: 1000 },
     enemies: [], tracers: [], shells: [],
     keys: {}, mouseDown: false, ads: false, inspecting: 0, classicInspect: 0,
+    lastMX: null, lastMY: null,   // 鼠标上次坐标（增量式转视角，停即停无惯性）
     paused: false, firstPerson: false, pauseBtns: [],
     reloadT: 0, fireT: 0, recoil: 0,
     ammo: 0, reserve: 180,   // TPS 独立备弹（不影响原战役弹药）
@@ -286,17 +287,23 @@
     var scope = new THREE.Group();
     scope.position.set(0, T.scopeY, -0.52);
     grp.add(scope);
-    // 镜筒主体（圆柱，轴向沿 Z）
-    // openEnded=true：无端盖，否则金属端盖会挡住透过镜片的视线
+    // 镜筒主体：金属圆筒，轴向沿 Z（金属部分完整保留，不做改动）
     var tube = new THREE.Mesh(new THREE.CylinderGeometry(tubeR, tubeR, tubeLen, 16, 1, true), metal);
     tube.rotation.x = Math.PI / 2; tube.castShadow = true; scope.add(tube);
-    // 前后镜片（深色玻璃 + 金属圈）
-    var frontLens = new THREE.Mesh(new THREE.CircleGeometry(tubeR * 0.86, 18), glass);
+    // 金属端盖环（环形，中间镂空不挡视线）：让镜筒端面看起来是完整金属，而非被掏空
+    var capFront = new THREE.Mesh(new THREE.RingGeometry(tubeR * 0.82, tubeR, 18), metal);
+    capFront.position.z = -tubeLen / 2; scope.add(capFront);
+    var capRear = new THREE.Mesh(new THREE.RingGeometry(tubeR * 0.7, tubeR, 18), metal);
+    capRear.position.z = tubeLen / 2; scope.add(capRear);
+    // 镜片：只有这里做成透明玻璃（外圈金属圈保持不动）
+    var frontLens = new THREE.Mesh(new THREE.CircleGeometry(tubeR * 0.82, 18), glass);
     frontLens.position.z = -tubeLen / 2 - 0.002; scope.add(frontLens);
     var frontRim = new THREE.Mesh(new THREE.TorusGeometry(tubeR * 0.94, 0.014, 8, 18), lensRim);
     frontRim.position.z = -tubeLen / 2 - 0.004; scope.add(frontRim);
     var rearLens = new THREE.Mesh(new THREE.CircleGeometry(tubeR * 0.7, 18), glass);
     rearLens.position.z = tubeLen / 2 + 0.002; scope.add(rearLens);
+    var rearRim = new THREE.Mesh(new THREE.TorusGeometry(tubeR * 0.9, 0.013, 8, 18), lensRim);
+    rearRim.position.z = tubeLen / 2 + 0.004; scope.add(rearRim);
     // 调节旋钮
     box(0.05, 0.05, 0.05, lensRim, 0, 0.1, 0, scope);
     box(0.04, 0.04, 0.04, lensRim, 0.1, 0, 0, scope);
@@ -358,6 +365,7 @@
     T.mouseDown = false; T.recoil = 0; T.killCount = 0; T.elapsed = 0;
     T.hitMark = 0; T.spawnT = 0; T.paused = false; T.firstPerson = false;
     T.weaponTipT = 0; T.pauseSub = '';
+    T.lastMX = null; T.lastMY = null;   // 重置鼠标增量基准，防止视角跳变
     T.ammo = weaponDef().mag; T.reserve = 180;
     killAllEnemies();
     for (var i = 0; i < 4; i++) spawnEnemy();
@@ -376,6 +384,7 @@
   function stop() {
     T.active = false;
     T.keys = {}; T.mouseDown = false; T.ads = false; T.paused = false;
+    T.lastMX = null; T.lastMY = null;
     T.canvas.style.display = '';
     if (T.bodyMesh) T.bodyMesh.visible = false;
     cursor(false);
@@ -396,10 +405,9 @@
       if (e.code === 'KeyV' && T.inspecting <= 0 && T.classicInspect <= 0) T.inspecting = 1600;
       if (e.code === 'KeyJ' && T.inspecting <= 0 && T.classicInspect <= 0) startClassicInspect();
       if (e.code === 'KeyT') toggleView();
-      // 数字键 1/2/3 选择武器栏对应枪
-      if (e.code === 'Digit1') selectWeapon(0);
-      if (e.code === 'Digit2') selectWeapon(1);
-      if (e.code === 'Digit3') selectWeapon(2);
+      // 数字键 1-9 选择对应枪械（3D 模式可选全部枪）
+      var dm = /^Digit([1-9])$/.exec(e.code);
+      if (dm) selectWeapon(parseInt(dm[1], 10) - 1);
       if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
     });
     window.addEventListener('keyup', function (e) { T.keys[e.code] = false; });
@@ -422,14 +430,18 @@
     window.addEventListener('contextmenu', function (e) { if (T.active) e.preventDefault(); });
     window.addEventListener('mousemove', function (e) {
       if (!T.active || T.paused) return;
-      var dx = e.movementX || 0, dy = e.movementY || 0;
-      // 未锁指针时退化为相对画布中心的位移
-      if (!document.pointerLockElement && T.canvas) {
-        var r = T.canvas.getBoundingClientRect();
-        dx = (e.clientX - r.left - r.width / 2) * 0.08;
-        dy = (e.clientY - r.top - r.height / 2) * 0.08;
+      var dx, dy;
+      if (document.pointerLockElement) {
+        // 锁定指针：直接用浏览器给出的增量，停即停
+        dx = e.movementX || 0; dy = e.movementY || 0;
+      } else {
+        // 未锁指针：用「本次坐标 - 上次坐标」增量，绝不用相对中心的绝对位置，
+        // 否则鼠标停在偏离中心处会持续产生转向（表现为惯性/漂移）
+        if (T.lastMX == null) { T.lastMX = e.clientX; T.lastMY = e.clientY; return; }
+        dx = e.clientX - T.lastMX; dy = e.clientY - T.lastMY;
+        T.lastMX = e.clientX; T.lastMY = e.clientY;
       }
-      // 鼠标向右 → 视角向右（yaw 增大），向左 → 视角向左
+      // 鼠标向右 → 视角向右（yaw 增大），向左 → 视角向左；增量驱动，无惯性
       T.player.yaw += dx * 0.0026;
       T.player.pitch = clamp(T.player.pitch - dy * 0.0022, -0.85, 0.9);
     });
@@ -447,14 +459,13 @@
     var W = g('WEAPONS');
     return (W && W[T.weapon]) || { mag: 30, rate: 130, dmg: 18, pellets: 1, spread: 0.05, range: 600, auto: true, reload: 1500 };
   }
-  // 3D 模式可用武器：取玩家武器栏 bar 里装备的枪（排除刀），按 1/2/3 或滚轮切换
+  // 3D 战术行动：可选全部枪械（不受武器栏 bar 限制，新玩家也能换枪）
+  // 顺序固定：手枪 / 冲锋枪 / 突击步枪 / 霰弹枪 / 机枪 / 狙击枪 / 火箭炮 / 超级火箭炮 / 反弹枪
+  var ALL_GUNS = ['pistol', 'smg', 'rifle', 'shotgun', 'mg', 'sniper', 'rocket', 'urocket', 'bounce'];
   function buildLoadout(preferred) {
-    var p = g('player'), out = [];
-    if (p && p.bar) {
-      for (var i = 0; i < p.bar.length; i++) {
-        var k = p.bar[i];
-        if (k && k !== 'knife' && g('WEAPONS') && g('WEAPONS')[k]) out.push(k);
-      }
+    var W = g('WEAPONS') || {}, out = [];
+    for (var i = 0; i < ALL_GUNS.length; i++) {
+      if (W[ALL_GUNS[i]] && W[ALL_GUNS[i]].kind !== 'melee') out.push(ALL_GUNS[i]);
     }
     if (!out.length) out = ['rifle'];
     var idx = preferred ? out.indexOf(preferred) : -1;
@@ -506,6 +517,7 @@
     T.paused = true;
     T.pauseAt = Date.now();
     T.keys = {}; T.mouseDown = false; T.ads = false;
+    T.lastMX = null; T.lastMY = null;
     cursor(false);                       // 恢复鼠标光标，供菜单选择
     try {
       var ex = document.exitPointerLock && document.exitPointerLock();
@@ -516,6 +528,7 @@
     if (!T.active || !T.paused) return;
     T.paused = false;
     T.pauseSub = '';
+    T.lastMX = null; T.lastMY = null;
     cursor(true);
     try {
       var pl = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
@@ -898,19 +911,14 @@
     txt((w.name || T.weapon), VW - 20, VH - 58, '#e8e0c0', 15, 'right');
     txt(magCount() + ' / ' + reserveCount(), VW - 20, VH - 34, magCount() > 0 ? '#f0e0a0' : '#d0523c', 26, 'right');
 
-    // 武器栏（右下，显示 1/2/3 三把枪，当前槽高亮）
+    // 武器栏（右下）：当前枪高亮 + 总数/切换提示（枪多时不逐个列出，避免溢出）
     if (T.loadout.length) {
-      var wx = VW - 20;
-      for (var wi = T.loadout.length - 1; wi >= 0; wi--) {
-        var wn = (g('WEAPONS') && g('WEAPONS')[T.loadout[wi]]) ? g('WEAPONS')[T.loadout[wi]].name : T.loadout[wi];
-        var active = wi === T.slot;
-        var label = (wi + 1) + ' ' + wn;
-        ctx.font = '12px "Microsoft YaHei",sans-serif';
-        var lw = ctx.measureText(label).width + 14;
-        wx -= lw + 4;
-        rr(wx, VH - 84, lw, 20, active ? 'rgba(160,110,40,0.85)' : 'rgba(12,18,12,0.62)');
-        txt(label, wx + 7, VH - 70, active ? '#fff0c0' : '#9aa48a', 12);
-      }
+      var curName = (g('WEAPONS') && g('WEAPONS')[T.weapon]) ? g('WEAPONS')[T.weapon].name : T.weapon;
+      var barLabel = '[' + (T.slot + 1) + '/' + T.loadout.length + '] ' + curName + '  · 滚轮/数字键换枪';
+      ctx.font = '12px "Microsoft YaHei",sans-serif';
+      var blw = ctx.measureText(barLabel).width + 16;
+      rr(VW - 20 - blw, VH - 86, blw, 20, 'rgba(160,110,40,0.78)');
+      txt(barLabel, VW - 28, VH - 72, '#fff0c0', 12, 'right');
     }
     if (T.reloadT > 0) txt('换弹中…', VW / 2, VH / 2 + 70, '#f0c060', 16, 'center');
     if (T.inspecting > 0) txt('检视武器', VW / 2, VH / 2 + 70, '#c9d6b0', 16, 'center');
@@ -961,14 +969,24 @@
       ];
     }
     T.pauseBtns = [];
-    var bw = 300, bh = 42, bx = VW / 2 - bw / 2, by = 168;
+    // 选枪页项目多，用两列紧凑布局；其余菜单保持单列
+    var twoCol = T.pauseSub === 'weapon' && defs.length > 6;
+    var bw = twoCol ? 250 : 300, bh = twoCol ? 38 : 42, by = 168;
+    var stepY = twoCol ? 46 : 50;
+    var cols = twoCol ? 2 : 1;
+    var rows = Math.ceil(defs.length / cols);
+    var totalW = cols * bw + (cols - 1) * 16;
+    var startX = VW / 2 - totalW / 2;
     for (var i = 0; i < defs.length; i++) {
-      var y = by + i * 50;
+      var col = twoCol ? Math.floor(i / rows) : 0;
+      var row = twoCol ? i % rows : i;
+      var bx = startX + col * (bw + 16);
+      var y = by + row * stepY;
       var isExit = !T.pauseSub && i === defs.length - 1;
       rr(bx, y, bw, bh, isExit ? 'rgba(70,28,22,0.92)' : 'rgba(20,34,22,0.92)');
       ctx.strokeStyle = 'rgba(120,170,110,0.55)'; ctx.lineWidth = 1;
       ctx.strokeRect(bx + 0.5, y + 0.5, bw - 1, bh - 1);
-      txt(defs[i][0], VW / 2, y + 28, isExit ? '#e0a090' : '#d8e4c0', 16, 'center');
+      txt(defs[i][0], bx + bw / 2, y + (twoCol ? 26 : 28), isExit ? '#e0a090' : '#d8e4c0', twoCol ? 14 : 16, 'center');
       T.pauseBtns.push({ r: [bx, y, bw, bh], cb: defs[i][1] });
     }
     txt('移动鼠标选择菜单项 · ESC 继续游戏', VW / 2, VH - 30, 'rgba(230,224,200,0.6)', 12, 'center');
