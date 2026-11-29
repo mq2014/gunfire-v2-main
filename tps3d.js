@@ -24,6 +24,9 @@
     keys: {}, mouseDown: false, ads: false, inspecting: 0, classicInspect: 0,
     lastMX: null, lastMY: null,   // 鼠标上次坐标（增量式转视角，停即停无惯性）
     paused: false, firstPerson: false, pauseBtns: [],
+    dead: false, deadT: 0, deathBtns: [], hurtFlash: 0,   // 死亡结算 / 受伤红屏
+    lean: 0, leanTarget: 0,      // Q/E 左右探头（平滑过渡）
+    walkPhase: 0, moveAmt: 0,    // 行走动画相位与移动强度
     reloadT: 0, fireT: 0, recoil: 0, kick: 0,   // recoil=散布增大；kick=枪口上抬（短促）
     ammo: 0, reserve: 180,   // TPS 独立备弹（不影响原战役弹药）
     weapon: 'rifle', viewGun: null, muzzle: null, bodyMesh: null,
@@ -31,6 +34,7 @@
     scopeY: 0.19,            // 镜筒中心相对枪组的高度（开镜对齐用）
     weaponTipT: 0, weaponTip: '',
     mats: {}, sceneObjs: [],
+    obstacles: [], obstaclesOn: true, backdrop: null, ground: null, groundTile: 160 / 26,   // 无限场地 + 实体碰撞
     hitMark: 0, hitKill: 0, hitDmg: 0, hitDmgT: 0, killCount: 0, elapsed: 0,
     bloods: [], bloodGeo: null,
     pointerLocked: false, lockWanted: false,
@@ -59,7 +63,7 @@
   }
   // 指针锁定：锁定后鼠标移动只产生增量，不再受窗口边界限制
   function requestLock() {
-    if (!T.active || T.paused || !T.canvas || document.pointerLockElement === T.canvas) return;
+    if (!T.active || T.paused || T.dead || !T.canvas || document.pointerLockElement === T.canvas) return;
     T.lockWanted = true;
     try {
       var p = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
@@ -77,12 +81,12 @@
   }
   // 意外解锁后自动重锁：浏览器在 ESC 解锁后有冷却期，需延时重试
   function scheduleRelock() {
-    if (T.relockTimer || !T.active || T.paused) return;
+    if (T.relockTimer || !T.active || T.paused || T.dead) return;
     var tries = T.relockTries || 0;
     if (tries > 6) return;   // 最多重试 6 次（约 6 秒），避免无限循环
     T.relockTimer = setTimeout(function () {
       T.relockTimer = 0;
-      if (!T.active || T.paused || document.pointerLockElement === T.canvas) return;
+      if (!T.active || T.paused || T.dead || document.pointerLockElement === T.canvas) return;
       T.relockTries = tries + 1;
       requestLock();
     }, 350 + tries * 250);
@@ -103,6 +107,100 @@
     else if (axis === 'z') me.rotation.x = Math.PI / 2;
     me.castShadow = true; me.receiveShadow = true;
     (parent || T.scene).add(me); return me;
+  }
+
+  /* ---------- 无限场地 + 场景实体碰撞 ---------- */
+  var PLAYER_R = 0.52;                 // 玩家碰撞半径
+  function addObstacle(mesh, hw, hd, recycle) {
+    var o = { mesh: mesh, x: mesh.position.x, z: mesh.position.z,
+              rot: mesh.rotation.y, hw: hw, hd: hd, recycle: !!recycle };
+    T.obstacles.push(o);
+    return o;
+  }
+  function obstacleMeshes() {
+    var a = [];
+    for (var i = 0; i < T.obstacles.length; i++) a.push(T.obstacles[i].mesh);
+    return a;
+  }
+  function syncObstacles() {
+    for (var i = 0; i < T.obstacles.length; i++) T.obstacles[i].mesh.updateMatrixWorld(true);
+  }
+  // 圆形玩家 vs 旋转矩形：把玩家位置变换进障碍物局部坐标系再做 AABB 判定
+  function collideAt(x, z, r) {
+    if (!T.obstaclesOn) return null;
+    r = r == null ? PLAYER_R : r;
+    for (var i = 0; i < T.obstacles.length; i++) {
+      var o = T.obstacles[i], dx = x - o.x, dz = z - o.z;
+      var cr = Math.cos(o.rot), sr = Math.sin(o.rot);
+      var lx = dx * cr + dz * sr;
+      var lz = -dx * sr + dz * cr;
+      if (Math.abs(lx) < o.hw + r && Math.abs(lz) < o.hd + r) return o;
+    }
+    return null;
+  }
+  // 圆 vs 旋转矩形：把重叠量沿最小穿透方向推出去，实现贴墙滑动，不会卡在墙角
+  function resolveCollision(x, z, r) {
+    if (!T.obstaclesOn) return { x: x, z: z };
+    r = r == null ? PLAYER_R : r;
+    for (var pass = 0; pass < 3; pass++) {
+      var moved = false;
+      for (var i = 0; i < T.obstacles.length; i++) {
+        var o = T.obstacles[i], dx = x - o.x, dz = z - o.z;
+        var cr = Math.cos(o.rot), sr = Math.sin(o.rot);
+        var lx = dx * cr + dz * sr, lz = -dx * sr + dz * cr;
+        var cX = clamp(lx, -o.hw, o.hw), cZ = clamp(lz, -o.hd, o.hd);
+        var ox = lx - cX, oz = lz - cZ, d2 = ox * ox + oz * oz;
+        if (d2 >= r * r) continue;
+        if (d2 > 1e-8) {
+          var d = Math.sqrt(d2), k = (r - d) / d;
+          lx += ox * k; lz += oz * k;
+        } else {
+          // 圆心落在矩形内部：沿较浅的一侧顶出去
+          var penX = o.hw - Math.abs(lx), penZ = o.hd - Math.abs(lz);
+          if (penX < penZ) lx = (lx >= 0 ? 1 : -1) * (o.hw + r);
+          else lz = (lz >= 0 ? 1 : -1) * (o.hd + r);
+        }
+        x = o.x + lx * cr - lz * sr;
+        z = o.z + lx * sr + lz * cr;
+        moved = true;
+      }
+      if (!moved) break;
+    }
+    return { x: x, z: z };
+  }
+  // 视线 / 弹道是否被实体掩体挡住（子弹不能穿墙）
+  function lineBlocked(from, to, wantPoint) {
+    if (!T.obstaclesOn) return null;
+    var dir = to.clone().sub(from), len = dir.length();
+    if (len < 0.001) return null;
+    dir.normalize();
+    syncObstacles();
+    var ray = new THREE.Raycaster(from, dir, 0, Math.max(0, len - 0.25));
+    var hits = ray.intersectObjects(obstacleMeshes(), false);
+    if (!hits.length) return null;
+    return wantPoint ? hits[0].point : true;
+  }
+  // 地面与远景跟随玩家 → 无边界世界；掩体走远后回收到玩家附近 → 无限掩体
+  function updateArena() {
+    var px = T.player.x, pz = T.player.z;
+    if (T.ground) {
+      T.ground.position.set(px, 0, pz);
+      if (T.mats.ground.map) T.mats.ground.map.offset.set(px / T.groundTile, -pz / T.groundTile);
+    }
+    if (T.backdrop) T.backdrop.position.set(px, 0, pz);
+    for (var i = 0; i < T.obstacles.length; i++) {
+      var o = T.obstacles[i];
+      if (!o.recycle) continue;
+      var dx = o.x - px, dz = o.z - pz;
+      if (dx * dx + dz * dz > 120 * 120) {
+        var a = rnd() * Math.PI * 2, d = 42 + rnd() * 48;
+        o.x = px + Math.sin(a) * d; o.z = pz + Math.cos(a) * d;
+        o.rot = rnd() * 0.6;
+        o.mesh.position.set(o.x, o.mesh.position.y, o.z);
+        o.mesh.rotation.y = o.rot;
+        o.mesh.updateMatrixWorld(true);
+      }
+    }
   }
 
   /* ---------- 枪型配置：每把枪外形明显不同 ---------- */
@@ -203,6 +301,11 @@
     var ground = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), T.mats.ground);
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
     T.scene.add(ground);
+    T.ground = ground;
+    T.groundTile = 160 / 26;   // 一块贴图的实际边长，用于跟随玩家时锁定纹理
+
+    // 远景组（水面 / 港口剪影 / 天空）随玩家平移，形成无限地平线
+    T.backdrop = new THREE.Group(); T.scene.add(T.backdrop);
 
     // 水面（南侧）
     var seaTex = noiseTex('#365861', 23, 'water');
@@ -210,12 +313,13 @@
     T.mats.sea = new THREE.MeshStandardMaterial({ map: seaTex, roughness: 0.35, metalness: 0.25, color: '#7fa0a8' });
     var sea = new THREE.Mesh(new THREE.PlaneGeometry(400, 90), T.mats.sea);
     sea.rotation.x = -Math.PI / 2; sea.position.set(0, -0.6, -95);
-    T.scene.add(sea);
+    T.backdrop.add(sea);
     T.sea = sea;
 
-    // 防波堤（码头边）
+    // 防波堤（码头边）：属于远景边界，随玩家无限延展，不作为硬墙挡住前進
+    // 真正的实体掩体是下面的集装箱与木箱（可绕行、可挡子弹）
     T.mats.wall = mat('#8a8578', 0.96);
-    box(160, 2.4, 3, T.mats.wall, 0, 1.2, -49);
+    box(160, 2.4, 3, T.mats.wall, 0, 1.2, -49, T.backdrop);
 
     // 集装箱掩体
     var cTex = noiseTex('#6a7050', 31, 'container');
@@ -233,6 +337,7 @@
       var c = box(11, 4.4, 4.6, m, p[0], 2.2, p[1]);
       c.rotation.y = (i % 3 - 1) * 0.06;
       T.sceneObjs.push(c);
+      addObstacle(c, 5.5, 2.3, true);   // 集装箱：实体，走远后回收到玩家附近
     }
 
     // 木箱掩体
@@ -243,21 +348,22 @@
       var cr = box(3.2, 3.2, 3.2, T.mats.wood, cratePos[j][0], 1.6, cratePos[j][1]);
       cr.rotation.y = rnd() * 0.6;
       T.sceneObjs.push(cr);
+      addObstacle(cr, 1.6, 1.6, true);   // 木箱：实体
     }
 
-    // 栏杆（码头边缘）
+    // 栏杆（码头边缘）：同属无限延展的远景边界
     var metalM = mat('#5a6068', 0.5, 0.65);
-    for (var x = -70; x <= 70; x += 6) box(0.3, 2.2, 0.3, metalM, x, 2.6, -47.5);
-    box(150, 0.25, 0.25, metalM, 0, 3.6, -47.5);
+    for (var x = -70; x <= 70; x += 6) box(0.3, 2.2, 0.3, metalM, x, 2.6, -47.5, T.backdrop);
+    box(150, 0.25, 0.25, metalM, 0, 3.6, -47.5, T.backdrop);
 
     // 远处港口剪影
     var silM = new THREE.MeshBasicMaterial({ color: '#5a7078', fog: true });
     for (var b = 0; b < 22; b++) {
       var bx = -140 + b * 13, bw = 7 + rnd() * 8, bh = 3 + rnd() * 12;
-      box(bw, bh, 2, silM, bx, bh / 2, -120 - rnd() * 20);
+      box(bw, bh, 2, silM, bx, bh / 2, -120 - rnd() * 20, T.backdrop);
       if (b % 4 === 0) {
-        box(0.6, bh + 14, 0.6, silM, bx, (bh + 14) / 2, -118);
-        box(16, 0.6, 0.6, silM, bx + 7, bh + 12, -118);
+        box(0.6, bh + 14, 0.6, silM, bx, (bh + 14) / 2, -118, T.backdrop);
+        box(16, 0.6, 0.6, silM, bx + 7, bh + 12, -118, T.backdrop);
       }
     }
 
@@ -269,7 +375,8 @@
       vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying vec3 vP; void main(){ float h = clamp((normalize(vP).y+0.15)/0.9,0.0,1.0); gl_FragColor = vec4(mix(bottom,top,h),1.0); }'
     });
-    T.scene.add(new THREE.Mesh(skyGeo, skyMat));
+    T.backdrop.add(new THREE.Mesh(skyGeo, skyMat));
+    syncObstacles();
   }
 
   /* ---------- 写实士兵（敌人） ---------- */
@@ -490,12 +597,18 @@
       walk: rnd() * 6, dead: false, deadT: 0, hitT: 0,
       strafe: (rnd() - 0.5) * 2
     };
-    // 在玩家前方远处生成
-    var a = rnd() * Math.PI * 2, dist = 26 + rnd() * 24;
-    e.mesh.position.set(
-      clamp(T.player.x + Math.sin(a) * dist, -55, 55), 0,
-      clamp(T.player.z + Math.cos(a) * dist, -42, 38)
-    );
+    // 在玩家周围远处生成（无边界），并尽量避开掩体与保证有视线
+    var a = rnd() * Math.PI * 2, dist = 26 + rnd() * 24, ex = 0, ez = 0;
+    for (var t = 0; t < 10; t++) {
+      a = rnd() * Math.PI * 2; dist = 26 + rnd() * 24;
+      ex = T.player.x + Math.sin(a) * dist;
+      ez = T.player.z + Math.cos(a) * dist;
+      if (collideAt(ex, ez, 1.1)) continue;
+      var eyeP = new THREE.Vector3(T.player.x, 1.5, T.player.z);
+      if (lineBlocked(eyeP, new THREE.Vector3(ex, 1.35, ez))) continue;
+      break;
+    }
+    e.mesh.position.set(ex, 0, ez);
     e.mesh.rotation.y = a;
     T.scene.add(e.mesh);
     T.enemies.push(e);
@@ -514,10 +627,15 @@
     T.player.x = 0; T.player.z = 12; T.player.y = 0; T.player.vy = 0; T.player.onGround = true;
     T.player.yaw = 0; T.player.pitch = 0;
     T.player.hp = T.player.maxHp = 1000;
+    var gp = g('player');
+    if (gp) { gp.hp = gp.maxHp || 1000; gp.dead = false; gp.deadT = 0; }
     T.reloadT = 0; T.fireT = 0; T.inspecting = 0; T.classicInspect = 0; T.ads = false;
     T.mouseDown = false; T.recoil = 0; T.kick = 0; T.killCount = 0; T.elapsed = 0;
     T.hitMark = 0; T.hitKill = 0; T.hitDmg = 0; T.hitDmgT = 0;
     T.spawnT = 0; T.paused = false; T.firstPerson = false;
+    T.dead = false; T.deadT = 0; T.deathBtns = []; T.hurtFlash = 0;
+    T.lean = 0; T.leanTarget = 0; T.walkPhase = 0; T.moveAmt = 0;
+    T.obstaclesOn = true;
     T.weaponTipT = 0; T.viewTipT = 0; T.pauseSub = '';
     T.relockTries = 0;
     if (T.relockTimer) { clearTimeout(T.relockTimer); T.relockTimer = 0; }
@@ -529,6 +647,7 @@
     T.active = true;
     T.canvas.style.display = 'block';
     if (T.bodyMesh) T.bodyMesh.visible = true;
+    updateArena();
     updateGunModel();
     cursor(true);   // 战斗开始后全页面隐藏鼠标
     requestLock();  // 锁定指针；若浏览器拒绝则保持增量模式，点击画面可再次锁定
@@ -537,6 +656,8 @@
   function stop() {
     T.active = false;
     T.keys = {}; T.mouseDown = false; T.ads = false; T.paused = false;
+    T.dead = false; T.deadT = 0; T.deathBtns = []; T.hurtFlash = 0;
+    T.lean = 0; T.leanTarget = 0;
     T.lastMX = null; T.lastMY = null;
     T.canvas.style.display = '';
     if (T.bodyMesh) T.bodyMesh.visible = false;
@@ -550,12 +671,15 @@
     window.addEventListener('keydown', function (e) {
       if (!T.active) return;
       T.keys[e.code] = true;
-      // 暂停态：只响应 C（由 index.html 全局处理，togglePause 恢复）与菜单点击，不接收战斗输入
-      if (T.paused) return;
+      // 暂停 / 阵亡：只响应 C（由 index.html 全局处理）与菜单点击，不接收战斗输入
+      if (T.paused || T.dead) return;
       if (e.code === 'KeyR') startReload();
       if (e.code === 'KeyV' && T.inspecting <= 0 && T.classicInspect <= 0) T.inspecting = 1600;
       if (e.code === 'KeyJ' && T.inspecting <= 0 && T.classicInspect <= 0) startClassicInspect();
       if (e.code === 'KeyT') toggleView();
+      // Q 左探头 / E 右探头：按一下偏过去并保持，再按同一键回正，按另一键换边
+      if (e.code === 'KeyQ' && !e.repeat) T.leanTarget = T.leanTarget === -1 ? 0 : -1;
+      if (e.code === 'KeyE' && !e.repeat) T.leanTarget = T.leanTarget === 1 ? 0 : 1;
       // 空格跳跃：落地后可再次起跳
       if (e.code === 'Space' && T.player.onGround) {
         T.player.vy = 6.4; T.player.onGround = false;
@@ -572,24 +696,24 @@
     // 注意：#cv 在 #tpsgl 上层盖住画布，真实点击落在 #cv 上。
     // 因此鼠标监听必须绑在 window（事件冒泡），不能绑在 T.canvas，否则永远收不到开火/开镜。
     window.addEventListener('mousedown', function (e) {
-      if (!T.active || T.paused) return;
+      if (!T.active || T.paused || T.dead) return;
       // 点在画面内才响应（暂停菜单区域由 index.html 的 cv 处理）
       e.preventDefault();
       if (e.button === 2) { T.ads = true; }
       else if (e.button === 0) { T.mouseDown = true; fire(); }
     });
     window.addEventListener('mouseup', function (e) {
-      if (!T.active || T.paused) return;
+      if (!T.active || T.paused || T.dead) return;
       if (e.button === 2) T.ads = false;
       else if (e.button === 0) T.mouseDown = false;
     });
-    window.addEventListener('contextmenu', function (e) { if (T.active) e.preventDefault(); });
+    window.addEventListener('contextmenu', function (e) { if (T.active && !T.dead) e.preventDefault(); });
 
     // 指针锁定状态：只有主动 pause() 才释放鼠标；ESC/失焦导致的意外解锁会自动重新锁定，
     // 保证游戏过程中鼠标始终隐藏、可 360° 连续旋转（只有 C 键暂停才显示鼠标）。
     document.addEventListener('pointerlockchange', function () {
       T.pointerLocked = document.pointerLockElement === T.canvas;
-      if (!T.active) return;
+      if (!T.active || T.dead) return;
       if (T.pointerLocked) {
         cursor(true);
         T.lastMX = null; T.lastMY = null;
@@ -603,16 +727,16 @@
     document.addEventListener('pointerlockerror', function () {
       T.pointerLocked = false;
       // 浏览器在 ESC 解锁后有约 1 秒的冷却期，期间重锁会被拒；延时重试
-      if (T.active && !T.paused) scheduleRelock();
+      if (T.active && !T.paused && !T.dead) scheduleRelock();
     });
     // 鼠标进入游戏区域后点击即可持续锁定旋转
     var stage = document.getElementById('stage');
     if (stage) stage.addEventListener('mousedown', function () {
-      if (T.active && !T.paused && !T.pointerLocked) requestLock();
+      if (T.active && !T.paused && !T.dead && !T.pointerLocked) requestLock();
     }, true);
 
     window.addEventListener('mousemove', function (e) {
-      if (!T.active || T.paused) return;
+      if (!T.active || T.paused || T.dead) return;
       var dx, dy;
       if (document.pointerLockElement === T.canvas) {
         // 锁定指针：直接用浏览器给出的增量，停即停且不会撞窗口边缘
@@ -625,12 +749,13 @@
         T.lastMX = e.clientX; T.lastMY = e.clientY;
       }
       // 鼠标向右 → 视角向右（yaw 增大），向左 → 视角向左；增量驱动，无惯性
+      // 水平与俯仰都不设上限：可 360° 连续旋转、画面持续跟随（用欧拉角构造朝向，避免翻转奇异点）
       T.player.yaw += dx * 0.0026;
-      T.player.pitch = clamp(T.player.pitch - dy * 0.0022, -0.85, 0.9);
+      T.player.pitch -= dy * 0.0022;
     });
     // 滚轮切枪
     window.addEventListener('wheel', function (e) {
-      if (!T.active || T.paused) return;
+      if (!T.active || T.paused || T.dead) return;
       if (T.loadout.length < 2) return;
       e.preventDefault();
       cycleWeapon(e.deltaY > 0 ? 1 : -1);
@@ -696,7 +821,7 @@
     if (g('SFX') && g('SFX').reload) g('SFX').reload();
   }
   function pause() {
-    if (!T.active || T.paused) return;
+    if (!T.active || T.paused || T.dead) return;
     T.paused = true;
     T.pauseAt = Date.now();
     T.keys = {}; T.mouseDown = false; T.ads = false;
@@ -705,7 +830,7 @@
     releaseLock();                       // 解锁指针，C 暂停后鼠标可见可选菜单
   }
   function resume() {
-    if (!T.active || !T.paused) return;
+    if (!T.active || !T.paused || T.dead) return;
     T.paused = false;
     T.pauseSub = '';
     T.lastMX = null; T.lastMY = null;
@@ -745,7 +870,7 @@
 
   /* ---------- 开火 ---------- */
   function fire() {
-    if (!T.active || T.paused) return;
+    if (!T.active || T.paused || T.dead) return;
     var w = weaponDef();
     if (T.reloadT > 0 || T.inspecting > 0 || T.classicInspect > 0 || T.fireT > 0) return;
     if (magCount() <= 0) { startReload(); return; }
@@ -759,6 +884,9 @@
 
     var targets = [];
     for (var e = 0; e < T.enemies.length; e++) if (!T.enemies[e].dead) targets.push(T.enemies[e].mesh);
+    // 掩体是实体：子弹打在掩体上会停下，不会穿过去打到后面的敌人
+    var blockers = T.obstaclesOn ? obstacleMeshes() : [];
+    if (blockers.length) syncObstacles();
 
     var pellets = w.pellets || 1;
     for (var i = 0; i < pellets; i++) {
@@ -770,15 +898,18 @@
       dir.normalize();
 
       var ray = new THREE.Raycaster(camOrigin, dir, 0, w.range || 600);
-      var hits = ray.intersectObjects(targets, true);
+      var hits = ray.intersectObjects(targets.concat(blockers), true);
       var end = camOrigin.clone().add(dir.clone().multiplyScalar(w.range || 600));
       if (hits.length) {
         end = hits[0].point;
         var hitObj = hits[0].object;
-        for (var k = 0; k < T.enemies.length; k++) {
-          if (isChildOf(hitObj, T.enemies[k].mesh)) {
-            damageEnemy(T.enemies[k], w.dmg, hitObj, hits[0].point);
-            break;
+        var isCover = blockers.indexOf(hitObj) >= 0;
+        if (!isCover) {
+          for (var k = 0; k < T.enemies.length; k++) {
+            if (isChildOf(hitObj, T.enemies[k].mesh)) {
+              damageEnemy(T.enemies[k], w.dmg, hitObj, hits[0].point);
+              break;
+            }
           }
         }
       }
@@ -899,8 +1030,14 @@
     if (T.keys['KeyA'] || T.keys['ArrowLeft']) mv.sub(right);
     if (mv.lengthSq() > 0) {
       mv.normalize().multiplyScalar(speed * dt / 1000);
-      T.player.x = clamp(T.player.x + mv.x, -58, 58);
-      T.player.z = clamp(T.player.z + mv.z, -44, 40);
+      // 无边界：不再 clamp 坐标，地面/远景跟随玩家，掩体自动回收，可以一直走下去
+      // 推出式碰撞：撞到实体会沿墙面滑走，不会卡在墙角
+      var res = resolveCollision(T.player.x + mv.x, T.player.z + mv.z, PLAYER_R);
+      T.player.x = res.x; T.player.z = res.z;
+      T.moveAmt = Math.min(1, T.moveAmt + dt / 110);
+      T.walkPhase += (speed > 8 ? 0.020 : 0.013) * dt;
+    } else {
+      T.moveAmt = Math.max(0, T.moveAmt - dt / 150);
     }
     // 空格跳跃：重力与落地
     if (!T.player.onGround) {
@@ -908,6 +1045,11 @@
       T.player.y += T.player.vy * dt / 1000;
       if (T.player.y <= 0) { T.player.y = 0; T.player.vy = 0; T.player.onGround = true; }
     }
+    // 受伤红屏衰减 + 探头平滑过渡
+    if (T.hurtFlash > 0) T.hurtFlash = Math.max(0, T.hurtFlash - dt);
+    T.lean += (T.leanTarget - T.lean) * Math.min(1, dt / 105);
+    // 场地跟随 + 掩体回收
+    updateArena();
     // 后坐力恢复
     T.recoil = Math.max(0, T.recoil - dt / 420);
     T.kick = Math.max(0, T.kick - dt / 160);
@@ -920,31 +1062,47 @@
       Math.sin(T.player.pitch),
       -Math.cos(T.player.yaw) * Math.cos(T.player.pitch)
     );
+    var leanOff = T.lean * (T.ads ? 0.55 : 1.0);
     if (T.firstPerson) {
-      // 第一人称：镜头就在眼睛处，正前方
-      T.camera.position.copy(eye);
-      T.camera.lookAt(eye.clone().add(dir.clone().multiplyScalar(12)));
+      // 第一人称：镜头就在眼睛处，探头时轻微横移
+      T.camera.position.copy(eye).add(right.clone().multiplyScalar(leanOff * 0.55));
     } else {
       var dist = T.ads ? 2.0 : 4.2;
-      var shoulder = T.ads ? 0.55 : 1.15;   // 越肩：镜头偏右，玩家背影落在画面左下
+      var shoulder = (T.ads ? 0.55 : 1.15) + leanOff;   // 越肩：镜头偏右，探头时侧移
       var camPos = eye.clone().sub(dir.clone().multiplyScalar(dist)).add(right.clone().multiplyScalar(shoulder));
-      camPos.y += T.ads ? 0.18 : 0.58;
+      camPos.y += (T.ads ? 0.18 : 0.58) - Math.abs(leanOff) * 0.10;
+      // 相机也不能穿进实体掩体：从眼睛往相机方向逐步试探，撞到就拉近
+      for (var ci = 1; ci <= 6; ci++) {
+        var t = ci / 6;
+        var test = eye.clone().lerp(camPos, t);
+        if (collideAt(test.x, test.z, 0.28)) {
+          camPos.copy(eye.clone().lerp(camPos, Math.max(0.18, t - 0.16)));
+          break;
+        }
+      }
       T.camera.position.copy(camPos);
-      T.camera.lookAt(eye.clone().add(dir.clone().multiplyScalar(12)).add(right.clone().multiplyScalar(0.3)));
     }
+    // 用欧拉角直接构造朝向：'YXZ' 下 rotation.x=pitch、rotation.y=-yaw 恰好得到上面的 dir。
+    // 不用 lookAt，俯仰越过 ±90° 也不会出现奇异/卡死，画面可随鼠标 360° 连续旋转。
+    T.camera.rotation.set(T.player.pitch, -T.player.yaw - (T.firstPerson ? 0 : 0.025), 0, 'YXZ');
+    T.camera.rotateZ(-T.lean * 0.13);        // 探头时画面侧倾
 
-    // 同步玩家身体：第一人称或开镜时隐藏；越肩腰射时显示背影
+    // 玩家身体 + 行走动画：腿部交替、手臂反向摆动、身体起伏与轻侧倾
     if (T.bodyMesh) {
-      T.bodyMesh.visible = !T.ads && !T.firstPerson;
+      T.bodyMesh.visible = !T.ads && !T.firstPerson && !T.dead;
       if (T.bodyMesh.visible) {
-        T.bodyMesh.position.set(T.player.x, T.player.y, T.player.z);
-        T.bodyMesh.rotation.y = T.player.yaw;
-        // 走路摆腿
-        var moving = T.keys['KeyW'] || T.keys['KeyA'] || T.keys['KeyS'] || T.keys['KeyD'];
-        var sw = moving ? Math.sin(T.elapsed * 0.012) * 0.45 : 0;
-        T.bodyMesh.userData.legL.rotation.x = sw;
-        T.bodyMesh.userData.legR.rotation.x = -sw;
-        T.bodyMesh.userData.gunPivot.rotation.x = -T.player.pitch * 0.6;
+        var amp = T.moveAmt * (T.player.onGround ? 1 : 0.3);
+        var sw = Math.sin(T.walkPhase) * 0.62 * amp;
+        var bob = Math.abs(Math.sin(T.walkPhase)) * 0.055 * amp;
+        var ud = T.bodyMesh.userData;
+        T.bodyMesh.position.set(T.player.x, T.player.y + bob, T.player.z);
+        T.bodyMesh.rotation.set(T.player.onGround ? 0 : -0.10, T.player.yaw,
+                                T.lean * 0.16 + Math.sin(T.walkPhase) * 0.025 * amp);
+        ud.legL.rotation.x = T.player.onGround ? sw : 0.42;
+        ud.legR.rotation.x = T.player.onGround ? -sw : -0.28;
+        ud.armL.rotation.x = T.player.onGround ? -sw * 0.55 : -0.35;
+        ud.armR.rotation.x = T.player.onGround ? sw * 0.55 : -0.35;
+        ud.gunPivot.rotation.x = -T.player.pitch * 0.6 + Math.abs(Math.sin(T.walkPhase)) * 0.03 * amp;
       }
     }
     // 后坐力抬头：镜头与枪口同步上抬（开镜/腰射都生效）
@@ -994,6 +1152,10 @@
         boltZ = boltZ + Math.sin(Math.PI * Math.min(1, (0.82 + 0.13 - p) / 0.13)) * 0.05;
       }
     }
+    // 走路时枪身轻微摆动 + 探头横移与侧倾，动作跟着身体一起动
+    gx += Math.sin(T.walkPhase) * 0.014 * T.moveAmt + T.lean * 0.045;
+    gy += Math.abs(Math.sin(T.walkPhase)) * 0.011 * T.moveAmt;
+    rz += -T.lean * 0.09;
     T.viewGun.rotation.set(rx, ry, rz);
     if (T.viewGun.userData.bolt) T.viewGun.userData.bolt.position.z = boltZ;
     T.viewGun.position.lerp(new THREE.Vector3(gx, gy + (T.reloadT > 0 ? -0.22 : 0), gz), Math.min(1, dt / 70));
@@ -1069,8 +1231,9 @@
       }
       var vx = Math.sin(ang) * move * 3.4 * dt / 1000 + Math.cos(ang) * e.strafe * 1.4 * dt / 1000;
       var vz = Math.cos(ang) * move * 3.4 * dt / 1000 - Math.sin(ang) * e.strafe * 1.4 * dt / 1000;
-      m.position.x = clamp(m.position.x + vx, -58, 58);
-      m.position.z = clamp(m.position.z + vz, -44, 40);
+      // 敌人同样不能穿过实体掩体，且不设世界边界
+      var er = resolveCollision(m.position.x + vx, m.position.z + vz, 0.5);
+      m.position.x = er.x; m.position.z = er.z;
 
       e.walk += Math.abs(move) * dt * 0.012;
       m.userData.legL.rotation.x = Math.sin(e.walk) * 0.5;
@@ -1084,12 +1247,78 @@
         if (rnd() < 0.72) {
           var from = new THREE.Vector3(m.position.x, 1.35, m.position.z);
           var to = new THREE.Vector3(px, 1.5, pz);
-          spawnTracer(from, to, '#ff8a5a');
-          var p = g('player');
-          if (p) { p.hp -= 18; T.player.hp = p.hp; if (p.hp <= 0) p.hp = 0; }
+          var coverHit = lineBlocked(from, to, true);
+          if (coverHit) spawnTracer(from, coverHit, '#ff8a5a');   // 子弹打在掩体上
+          else { spawnTracer(from, to, '#ff8a5a'); hurtPlayer(18); }
         }
       }
     }
+  }
+
+  /* ---------- 玩家受伤 / 死亡 / 退出 ---------- */
+  function hurtPlayer(d) {
+    if (T.dead) return;
+    var p = g('player');
+    if (!p) return;
+    p.hp = Math.max(0, p.hp - d);
+    T.player.hp = p.hp;
+    T.hurtFlash = 280;
+    if (g('beep')) g('beep')(120, 0.05, 'sawtooth', 0.05);
+    if (p.hp <= 0) die();
+  }
+  function die() {
+    if (T.dead) return;
+    var p = g('player');
+    if (p) { p.hp = 0; p.dead = true; p.deadT = 0; }
+    T.player.hp = 0;
+    T.dead = true; T.deadT = 0;
+    T.paused = false; T.pauseSub = '';
+    T.keys = {}; T.mouseDown = false; T.ads = false;
+    T.lean = 0; T.leanTarget = 0;
+    cursor(false);       // 阵亡后显示鼠标，方便选择「再来一局 / 退出到大厅」
+    releaseLock();       // 释放指针锁定，且不再自动重锁
+    if (g('SFX') && g('SFX').die) g('SFX').die();
+  }
+  function autoExit() {
+    if (!T.dead) return;
+    stop();
+    if (g('exitTPS')) g('exitTPS')();
+  }
+  function handleDeathClick(x, y) {
+    if (!T.dead) return false;
+    for (var i = 0; i < T.deathBtns.length; i++) {
+      var b = T.deathBtns[i];
+      if (x >= b.r[0] && x <= b.r[0] + b.r[2] && y >= b.r[1] && y <= b.r[1] + b.r[3]) {
+        b.cb(); return true;
+      }
+    }
+    return false;
+  }
+  function drawDeathScreen(ctx, txt, rr) {
+    var fade = Math.min(1, T.deadT / 700);
+    rr(0, 0, VW, VH, 'rgba(14,4,4,' + (0.52 + 0.24 * fade).toFixed(2) + ')');
+    var vg = ctx.createRadialGradient(VW / 2, VH / 2, 70, VW / 2, VH / 2, VH * 0.85);
+    vg.addColorStop(0, 'rgba(96,14,10,0.32)'); vg.addColorStop(1, 'rgba(18,0,0,0.88)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
+    txt('阵 亡', VW / 2, 178, '#e0563c', 54, 'center');
+    txt('生命归零 · 战斗结束', VW / 2, 214, 'rgba(230,210,190,0.82)', 15, 'center');
+    txt('击杀 ' + T.killCount + '   ·   存活 ' + (T.elapsed / 1000).toFixed(1) + ' 秒',
+        VW / 2, 250, '#e8dcb0', 17, 'center');
+    var defs = [
+      ['再来一局', function () { start(T.weapon); }],
+      ['退出到大厅', function () { autoExit(); }]
+    ];
+    T.deathBtns = [];
+    for (var i = 0; i < defs.length; i++) {
+      var bx = VW / 2 - 190 + i * 200, by = 292, bw = 180, bh = 46;
+      rr(bx, by, bw, bh, i === 1 ? 'rgba(78,28,22,0.94)' : 'rgba(28,50,30,0.94)');
+      ctx.strokeStyle = 'rgba(190,140,110,0.62)'; ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      txt(defs[i][0], bx + bw / 2, by + 30, '#f0e2c8', 17, 'center');
+      T.deathBtns.push({ r: [bx, by, bw, bh], cb: defs[i][1] });
+    }
+    txt('移动鼠标选择 · ' + Math.max(0, Math.ceil((8000 - T.deadT) / 1000)) + ' 秒后自动返回大厅',
+        VW / 2, VH - 34, 'rgba(230,210,190,0.66)', 13, 'center');
   }
 
   /* ---------- HUD（画在 2D 覆盖层） ---------- */
@@ -1100,6 +1329,18 @@
       ctx.textAlign = align || 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(s, x, y);
     };
     var rr = function (x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
+
+    // 生命归零：死亡结算画面（可鼠标选择，8 秒后自动返回大厅）
+    if (T.dead) { drawDeathScreen(ctx, txt, rr); return; }
+
+    // 受伤红屏闪一下，给玩家明确的中弹反馈
+    if (T.hurtFlash > 0) {
+      var hf = T.hurtFlash / 280;
+      var rg = ctx.createRadialGradient(VW / 2, VH / 2, VH * 0.22, VW / 2, VH / 2, VH * 0.72);
+      rg.addColorStop(0, 'rgba(150,20,14,0)');
+      rg.addColorStop(1, 'rgba(160,22,14,' + (0.48 * hf).toFixed(3) + ')');
+      ctx.fillStyle = rg; ctx.fillRect(0, 0, VW, VH);
+    }
 
     // 开镜：柔和暗角 + 镜内准心（十字线与中心点全部落在镜片投影圆内）
     if (T.ads) {
@@ -1205,11 +1446,14 @@
     txt(T.firstPerson ? '第一人称' : '越肩视角', VW - 20, 30, '#8fd8a0', 13, 'right');
     if (T.viewTipT > 0) txt(T.viewTip, VW / 2, 60, '#e8e0c0', 20, 'center');
     if (T.weaponTipT > 0) txt(T.weaponTip, VW / 2, 88, '#f0c060', 16, 'center');
+    if (Math.abs(T.lean) > 0.06) {
+      txt(T.lean < 0 ? '◀ 左侧探头' : '右侧探头 ▶', VW / 2, VH - 40, '#9fd8b0', 15, 'center');
+    }
 
     if (!T.paused) {
       var hint = T.pointerLocked
-        ? 'WASD 移动 · Shift 疾跑 · 空格跳跃 · T 视角 · 数字键/滚轮选枪 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · C 暂停'
-        : '点击画面锁定鼠标 · 鼠标 360° 持续转向 · 按 C 暂停并显示鼠标 · 左键开火 · 右键开镜';
+        ? 'WASD 无限制移动 · Shift 疾跑 · 空格跳跃 · Q/E 左右探头 · T 视角 · 鼠标 360° 自由旋转 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · C 暂停'
+        : '点击画面锁定鼠标 · 鼠标 360° 自由旋转 · 按 C 暂停并显示鼠标 · 左键开火 · 右键开镜';
       txt(hint, VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
     } else {
       drawPauseMenu(ctx, txt, rr);
@@ -1269,6 +1513,16 @@
 
   function frame(dt, ctx) {
     if (!T.active) return;
+    if (T.dead) {
+      // 阵亡：冻结战斗逻辑，镜头缓缓侧倒，显示结算画面，8 秒后自动退出到大厅
+      T.deadT += dt;
+      if (T.hurtFlash > 0) T.hurtFlash = Math.max(0, T.hurtFlash - dt);
+      T.camera.rotation.z = -smooth(Math.min(1, T.deadT / 1400)) * 0.28;
+      T.renderer.render(T.scene, T.camera);
+      if (ctx) drawHUD(ctx);
+      if (T.deadT > 8000) autoExit();
+      return;
+    }
     update(dt);
     T.renderer.render(T.scene, T.camera);
     if (ctx) drawHUD(ctx);
@@ -1284,19 +1538,21 @@
     resume: resume,
     togglePause: togglePause,
     handlePauseClick: handlePauseClick,
+    handleDeathClick: handleDeathClick,
     toggleView: toggleView,
     selectWeapon: selectWeapon,
     cycleWeapon: cycleWeapon,
     get isReady() { return T.ready; },
     get isActive() { return T.active; },
     get isPaused() { return T.paused; },
+    get isDead() { return T.dead; },
     get isFirstPerson() { return T.firstPerson; }
   };
   Object.defineProperty(global.TPS3D, 'ready', { get: function () { return T.ready; } });
   Object.defineProperty(global.TPS3D, 'active', { get: function () { return T.active; } });
   // 调试接口（供自动化测试）
   global.TPS3D._debug = {
-    look: function (dx, dy) { T.player.yaw += dx * 0.0026; T.player.pitch = clamp(T.player.pitch - dy * 0.0022, -0.85, 0.9); },
+    look: function (dx, dy) { T.player.yaw += dx * 0.0026; T.player.pitch -= dy * 0.0022; },
     fire: fire,
     reload: startReload,
     classicInspect: startClassicInspect,
@@ -1344,6 +1600,21 @@
     },
     ads: function (v) { T.ads = !!v; },
     move: function (code, v) { T.keys[code] = !!v; },
+    lean: function (dir) { T.leanTarget = dir < 0 ? -1 : (dir > 0 ? 1 : 0); },
+    hurt: function (n) { hurtPlayer(n == null ? 18 : n); },
+    setPos: function (x, z) { T.player.x = x; T.player.z = z; updateArena(); },
+    collideAt: function (x, z, r) { return !!collideAt(x, z, r); },
+    obstacleInfo: function () {
+      return T.obstacles.map(function (o) {
+        return { x: +o.x.toFixed(1), z: +o.z.toFixed(1), hw: o.hw, hd: o.hd, recycle: o.recycle };
+      });
+    },
+    clearObstacles: function () { T.obstacles.length = 0; },
+    solid: function (v) { T.obstaclesOn = !!v; },
+    lineBlocked: function (a, b) {
+      return !!lineBlocked(new THREE.Vector3(a[0], a[1], a[2]), new THREE.Vector3(b[0], b[1], b[2]));
+    },
+    deathClick: handleDeathClick,
     state: function () {
       return {
         active: T.active, yaw: T.player.yaw, pitch: T.player.pitch,
@@ -1355,6 +1626,11 @@
         muzzleZ: T.viewGun && T.viewGun.userData.muzzle
           ? +T.viewGun.userData.muzzle.getWorldPosition(new THREE.Vector3()).z.toFixed(3) : 0,
         paused: T.paused, firstPerson: T.firstPerson,
+        dead: T.dead, deadT: Math.round(T.deadT), hp: T.player.hp,
+        hurtFlash: Math.round(T.hurtFlash),
+        lean: +T.lean.toFixed(3), leanTarget: T.leanTarget,
+        walkPhase: +T.walkPhase.toFixed(2), moveAmt: +T.moveAmt.toFixed(3),
+        obstacles: T.obstacles.length, deathBtns: T.deathBtns.length,
         enemies: T.enemies.length, kills: T.killCount,
         hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
         bloods: T.bloods.length, pointerLocked: T.pointerLocked,
@@ -1362,7 +1638,18 @@
         mag: magCount(), reloadT: Math.round(T.reloadT), inspecting: Math.round(T.inspecting),
         classicInspect: Math.round(T.classicInspect), pauseBtns: T.pauseBtns.length,
         weapon: T.weapon, slot: T.slot, loadout: T.loadout.slice(), scopeY: T.scopeY,
-        pauseSub: T.pauseSub
+        pauseSub: T.pauseSub,
+        camPos: [+T.camera.position.x.toFixed(2), +T.camera.position.y.toFixed(2), +T.camera.position.z.toFixed(2)],
+        camRoll: +T.camera.rotation.z.toFixed(3),
+        camDir: (function () {
+          var v = new THREE.Vector3(0, 0, -1).applyQuaternion(T.camera.quaternion);
+          return [+v.x.toFixed(3), +v.y.toFixed(3), +v.z.toFixed(3)];
+        })(),
+        groundPos: T.ground ? [+T.ground.position.x.toFixed(1), +T.ground.position.z.toFixed(1)] : null,
+        bodyLegL: T.bodyMesh ? +T.bodyMesh.userData.legL.rotation.x.toFixed(3) : 0,
+        bodyLegR: T.bodyMesh ? +T.bodyMesh.userData.legR.rotation.x.toFixed(3) : 0,
+        bodyArmL: T.bodyMesh ? +T.bodyMesh.userData.armL.rotation.x.toFixed(3) : 0,
+        bodyY: T.bodyMesh ? +T.bodyMesh.position.y.toFixed(3) : 0
       };
     }
   };

@@ -2979,8 +2979,8 @@ function enterTPS() {
 }
 function exitTPS() {
   if (window.TPS3D && TPS3D.active) TPS3D.stop();
-  // 同步血量回游戏玩家
-  if (player && player.hp <= 0) { player.hp = 300; player.dead = false; }
+  // 同步血量回游戏玩家：阵亡退出后复位，避免回到大厅时仍是空血
+  if (player && player.hp <= 0) { player.hp = player.maxHp || 1000; player.dead = false; player.deadT = 0; }
   state = 'home';
 }
 
@@ -3638,9 +3638,10 @@ function frame(ts) {
   if (state === 'tps') {
     if (window.TPS3D && TPS3D.active) {
       TPS3D.frame(dt, ctx);
-      // 暂停菜单：鼠标点击交给 TPS3D 命中处理
-      if (TPS3D.isPaused && mouse.click && TPS3D.handlePauseClick) {
-        TPS3D.handlePauseClick(mouse.x, mouse.y);
+      // 暂停菜单 / 死亡结算：鼠标点击交给 TPS3D 命中处理
+      if (mouse.click) {
+        if (TPS3D.isDead && TPS3D.handleDeathClick) TPS3D.handleDeathClick(mouse.x, mouse.y);
+        else if (TPS3D.isPaused && TPS3D.handlePauseClick) TPS3D.handlePauseClick(mouse.x, mouse.y);
       }
     }
     just = {};
@@ -3815,9 +3816,11 @@ var MANUAL_PAGES = [
   ]},
   { t: '第 4 页 · 模式与社交', lines: [
     '横版战斗固定 3D 渲染（无 2D 切换）；3D 战术行动：大厅第一项',
-    'TPS：T 切第一/越肩视角，空格跳跃，鼠标 360° 停即停无惯性，1-9 或滚轮选全部 9 把枪',
+    'TPS：T 切第一/越肩视角，Q/E 左右探头，空格跳跃，鼠标 360° 无死角旋转且画面持续跟随',
+    'WASD 可无限制移动（地面/远景无限延展）；集装箱、木箱均为实体，撞上会贴墙滑行而不能穿过',
     '右键开镜（镜筒在枪上方、对准准星），左键开火、R 换弹，开火有后坐力枪口上抬',
-    'V 快速检视、J 经典检视（左→右→拉枪栓），按 C 暂停并显示鼠标（游戏时鼠标始终隐藏）',
+    'V 快速检视、J 经典检视（左→右→拉枪栓）；按 C 暂停并显示鼠标，游戏时鼠标始终隐藏',
+    '生命归零即阵亡：显示结算并可鼠标选择再来一局 / 退出大厅，8 秒后自动返回',
     '战役：多关卡推进，向东坚守旗杆 10 秒登机撤离',
     '娱乐关卡（跑酷）：选关攀爬，登顶即胜',
     '1V1 对战：房间内添加在线好友为对手，先赢 4 回合者胜',
