@@ -361,8 +361,11 @@
     window.addEventListener('keyup', function (e) { T.keys[e.code] = false; });
     window.addEventListener('blur', function () { T.keys = {}; T.mouseDown = false; });
 
-    T.canvas.addEventListener('mousedown', function (e) {
+    // 注意：#cv 在 #tpsgl 上层盖住画布，真实点击落在 #cv 上。
+    // 因此鼠标监听必须绑在 window（事件冒泡），不能绑在 T.canvas，否则永远收不到开火/开镜。
+    window.addEventListener('mousedown', function (e) {
       if (!T.active || T.paused) return;
+      // 点在画面内才响应（暂停菜单区域由 index.html 的 cv 处理）
       e.preventDefault();
       if (e.button === 2) { T.ads = true; }
       else if (e.button === 0) { T.mouseDown = true; fire(); }
@@ -372,7 +375,7 @@
       if (e.button === 2) T.ads = false;
       else if (e.button === 0) T.mouseDown = false;
     });
-    T.canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    window.addEventListener('contextmenu', function (e) { if (T.active) e.preventDefault(); });
     window.addEventListener('mousemove', function (e) {
       if (!T.active || T.paused) return;
       var dx = e.movementX || 0, dy = e.movementY || 0;
