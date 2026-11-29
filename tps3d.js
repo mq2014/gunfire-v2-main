@@ -21,7 +21,8 @@
     canvas: null,
     player: { x: 0, z: 0, yaw: 0, pitch: 0, hp: 1000, maxHp: 1000 },
     enemies: [], tracers: [], shells: [],
-    keys: {}, mouseDown: false, ads: false, inspecting: 0,
+    keys: {}, mouseDown: false, ads: false, inspecting: 0, classicInspect: 0,
+    paused: false, firstPerson: false, pauseBtns: [],
     reloadT: 0, fireT: 0, recoil: 0,
     ammo: 0, reserve: 180,   // TPS 独立备弹（不影响原战役弹药）
     weapon: 'rifle', viewGun: null, muzzle: null, bodyMesh: null,
@@ -35,6 +36,12 @@
   function g(n) { return global[n]; }
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
   function rnd() { return Math.random(); }
+  function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+  // 隐藏/显示鼠标光标：战斗时隐藏，暂停/退出时恢复
+  function cursor(hide) {
+    try { document.body.style.cursor = hide ? 'none' : ''; } catch (e) {}
+    if (T.canvas) { try { T.canvas.style.cursor = hide ? 'none' : ''; } catch (e) {} }
+  }
 
   function mat(color, rough, metal) {
     return new THREE.MeshStandardMaterial({ color: color, roughness: rough == null ? 0.9 : rough, metalness: metal || 0 });
@@ -260,6 +267,11 @@
     box(0.12, 0.06, 0.1, metal, 0, 0.12, -0.45, grp);     // 瞄具
     box(0.16, 0.1, 0.3, dark, 0, -0.02, 0.2, grp);        // 枪托
 
+    // 拉机柄（枪栓）：J 键经典检视时后拉
+    var bolt = box(0.13, 0.07, 0.16, metal, 0.12, 0.09, -0.18, grp);
+    grp.userData.bolt = bolt;
+    grp.userData.boltHome = bolt.position.clone();
+
     // 双手
     var handR = box(0.18, 0.16, 0.2, glove, 0.02, -0.17, 0.02, grp);
     var handL = box(0.18, 0.16, 0.2, glove, -0.02, -0.13, -0.62, grp);
@@ -303,9 +315,9 @@
     T.weapon = weapon || (g('player') && g('player').wp) || 'rifle';
     T.player.x = 0; T.player.z = 12; T.player.yaw = 0; T.player.pitch = 0;
     T.player.hp = T.player.maxHp = 1000;
-    T.reloadT = 0; T.fireT = 0; T.inspecting = 0; T.ads = false;
+    T.reloadT = 0; T.fireT = 0; T.inspecting = 0; T.classicInspect = 0; T.ads = false;
     T.mouseDown = false; T.recoil = 0; T.killCount = 0; T.elapsed = 0;
-    T.hitMark = 0; T.spawnT = 0;
+    T.hitMark = 0; T.spawnT = 0; T.paused = false; T.firstPerson = false;
     T.ammo = weaponDef().mag; T.reserve = 180;
     killAllEnemies();
     for (var i = 0; i < 4; i++) spawnEnemy();
@@ -318,13 +330,15 @@
       var pl = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
       if (pl && pl.catch) pl.catch(function () {});
     } catch (e) {}
+    cursor(true);   // 战斗开始后隐藏鼠标
   }
 
   function stop() {
     T.active = false;
-    T.keys = {}; T.mouseDown = false; T.ads = false;
+    T.keys = {}; T.mouseDown = false; T.ads = false; T.paused = false;
     T.canvas.style.display = '';
     if (T.bodyMesh) T.bodyMesh.visible = false;
+    cursor(false);
     try {
       var ex = document.exitPointerLock && document.exitPointerLock();
       if (ex && ex.catch) ex.catch(function () {});
@@ -336,27 +350,31 @@
     window.addEventListener('keydown', function (e) {
       if (!T.active) return;
       T.keys[e.code] = true;
+      // 暂停态：只响应 ESC（由 index.html 全局处理）与数字键菜单，不接收战斗输入
+      if (T.paused) return;
       if (e.code === 'KeyR') startReload();
-      if (e.code === 'KeyV' && T.inspecting <= 0) T.inspecting = 1600;
+      if (e.code === 'KeyV' && T.inspecting <= 0 && T.classicInspect <= 0) T.inspecting = 1600;
+      if (e.code === 'KeyJ' && T.inspecting <= 0 && T.classicInspect <= 0) startClassicInspect();
+      if (e.code === 'KeyT') toggleView();
       if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
     });
     window.addEventListener('keyup', function (e) { T.keys[e.code] = false; });
     window.addEventListener('blur', function () { T.keys = {}; T.mouseDown = false; });
 
     T.canvas.addEventListener('mousedown', function (e) {
-      if (!T.active) return;
+      if (!T.active || T.paused) return;
       e.preventDefault();
       if (e.button === 2) { T.ads = true; }
       else if (e.button === 0) { T.mouseDown = true; fire(); }
     });
     window.addEventListener('mouseup', function (e) {
-      if (!T.active) return;
+      if (!T.active || T.paused) return;
       if (e.button === 2) T.ads = false;
       else if (e.button === 0) T.mouseDown = false;
     });
     T.canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     window.addEventListener('mousemove', function (e) {
-      if (!T.active) return;
+      if (!T.active || T.paused) return;
       var dx = e.movementX || 0, dy = e.movementY || 0;
       // 未锁指针时退化为相对画布中心的位移
       if (!document.pointerLockElement && T.canvas) {
@@ -364,7 +382,8 @@
         dx = (e.clientX - r.left - r.width / 2) * 0.08;
         dy = (e.clientY - r.top - r.height / 2) * 0.08;
       }
-      T.player.yaw -= dx * 0.0026;
+      // 鼠标向右 → 视角向右（yaw 增大），向左 → 视角向左
+      T.player.yaw += dx * 0.0026;
       T.player.pitch = clamp(T.player.pitch - dy * 0.0022, -0.85, 0.9);
     });
   }
@@ -379,11 +398,63 @@
   function reserveCount() { return T.reserve; }
   function addReserve(n) { T.reserve = Math.max(0, T.reserve - n); }
   function startReload() {
-    if (T.reloadT > 0 || T.inspecting > 0) return;
+    if (T.reloadT > 0 || T.inspecting > 0 || T.classicInspect > 0 || T.paused) return;
     var w = weaponDef();
     if (magCount() >= w.mag || reserveCount() <= 0) return;
     T.reloadT = w.reload || 1500;
     if (g('SFX') && g('SFX').reload) g('SFX').reload();
+  }
+
+  /* ---------- 视角 / 检视 / 暂停 ---------- */
+  function toggleView() {
+    T.firstPerson = !T.firstPerson;
+    // 信息提示由 HUD 顶部短暂显示
+    T.viewTip = T.firstPerson ? '第一人称视角' : '越肩第三人称';
+    T.viewTipT = 1400;
+    if (g('SFX') && g('SFX').pick) g('SFX').pick();
+  }
+  function startClassicInspect() {
+    T.inspecting = 0;
+    T.classicInspect = 4200;   // 三段：看左 → 看右 → 拉栓
+    if (g('SFX') && g('SFX').reload) g('SFX').reload();
+  }
+  function pause() {
+    if (!T.active || T.paused) return;
+    T.paused = true;
+    T.pauseAt = Date.now();
+    T.keys = {}; T.mouseDown = false; T.ads = false;
+    cursor(false);                       // 恢复鼠标光标，供菜单选择
+    try {
+      var ex = document.exitPointerLock && document.exitPointerLock();
+      if (ex && ex.catch) ex.catch(function () {});
+    } catch (e) {}
+  }
+  function resume() {
+    if (!T.active || !T.paused) return;
+    T.paused = false;
+    cursor(true);
+    try {
+      var pl = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
+      if (pl && pl.catch) pl.catch(function () {});
+    } catch (e) {}
+  }
+  function togglePause() {
+    if (!T.active) return;
+    if (T.paused) {
+      // 去抖：避免 ESC 退出指针锁定后紧接着的 keydown 立刻又恢复
+      if (Date.now() - (T.pauseAt || 0) > 250) resume();
+    } else pause();
+  }
+  // 暂停菜单点击命中：返回是否消费
+  function handlePauseClick(x, y) {
+    if (!T.paused) return false;
+    for (var i = 0; i < T.pauseBtns.length; i++) {
+      var b = T.pauseBtns[i];
+      if (x >= b.r[0] && x <= b.r[0] + b.r[2] && y >= b.r[1] && y <= b.r[1] + b.r[3]) {
+        b.cb(); return true;
+      }
+    }
+    return false;
   }
 
   function updateGunModel() {
@@ -396,9 +467,9 @@
 
   /* ---------- 开火 ---------- */
   function fire() {
-    if (!T.active) return;
+    if (!T.active || T.paused) return;
     var w = weaponDef();
-    if (T.reloadT > 0 || T.inspecting > 0 || T.fireT > 0) return;
+    if (T.reloadT > 0 || T.inspecting > 0 || T.classicInspect > 0 || T.fireT > 0) return;
     if (magCount() <= 0) { startReload(); return; }
 
     var muzzleWorld = new THREE.Vector3();
@@ -472,11 +543,13 @@
 
   /* ---------- 更新 ---------- */
   function update(dt) {
-    if (!T.active) return;
+    if (!T.active || T.paused) return;   // 暂停：冻结全部游戏逻辑
     T.elapsed += dt;
     if (T.fireT > 0) T.fireT -= dt;
     if (T.hitMark > 0) T.hitMark -= dt;
     if (T.inspecting > 0) T.inspecting -= dt;
+    if (T.classicInspect > 0) T.classicInspect -= dt;
+    if (T.viewTipT > 0) T.viewTipT -= dt;
 
     // 换弹
     if (T.reloadT > 0) {
@@ -506,24 +579,30 @@
     T.recoil = Math.max(0, T.recoil - dt / 420);
     if (T.mouseDown && weaponDef().auto) fire();
 
-    // 相机（越肩）
+    // 相机：第一人称 / 越肩第三人称
     var eye = new THREE.Vector3(T.player.x, 1.62, T.player.z);
     var dir = new THREE.Vector3(
       Math.sin(T.player.yaw) * Math.cos(T.player.pitch),
       Math.sin(T.player.pitch),
       -Math.cos(T.player.yaw) * Math.cos(T.player.pitch)
     );
-    var dist = T.ads ? 2.0 : 4.2;
-    var shoulder = T.ads ? 0.55 : 1.15;   // 越肩：镜头偏右，玩家背影落在画面左下
-    var camPos = eye.clone().sub(dir.clone().multiplyScalar(dist)).add(right.clone().multiplyScalar(shoulder));
-    camPos.y += T.ads ? 0.18 : 0.58;
-    T.camera.position.copy(camPos);
-    T.camera.lookAt(eye.clone().add(dir.clone().multiplyScalar(12)).add(right.clone().multiplyScalar(0.3)));
+    if (T.firstPerson) {
+      // 第一人称：镜头就在眼睛处，正前方
+      T.camera.position.copy(eye);
+      T.camera.lookAt(eye.clone().add(dir.clone().multiplyScalar(12)));
+    } else {
+      var dist = T.ads ? 2.0 : 4.2;
+      var shoulder = T.ads ? 0.55 : 1.15;   // 越肩：镜头偏右，玩家背影落在画面左下
+      var camPos = eye.clone().sub(dir.clone().multiplyScalar(dist)).add(right.clone().multiplyScalar(shoulder));
+      camPos.y += T.ads ? 0.18 : 0.58;
+      T.camera.position.copy(camPos);
+      T.camera.lookAt(eye.clone().add(dir.clone().multiplyScalar(12)).add(right.clone().multiplyScalar(0.3)));
+    }
 
-    // 同步玩家身体：站在地面上，朝向视角方向；开镜时隐藏避免遮挡瞄准视线
+    // 同步玩家身体：第一人称或开镜时隐藏；越肩腰射时显示背影
     if (T.bodyMesh) {
-      T.bodyMesh.visible = !T.ads;
-      if (!T.ads) {
+      T.bodyMesh.visible = !T.ads && !T.firstPerson;
+      if (T.bodyMesh.visible) {
         T.bodyMesh.position.set(T.player.x, 0, T.player.z);
         T.bodyMesh.rotation.y = T.player.yaw;
         // 走路摆腿
@@ -541,15 +620,41 @@
     T.camera.fov += (targetFov - T.camera.fov) * Math.min(1, dt / 90);
     T.camera.updateProjectionMatrix();
 
-    // 视图模型位置：腰射靠右下，开镜移到中央并抬高
-    var gx = T.ads ? 0 : 0.30, gy = T.ads ? -0.16 : -0.30, gz = T.ads ? -0.55 : -0.42;
+    // 视图模型位置基准：第一人称持枪更居中靠下；越肩在右下
+    var baseX = T.firstPerson ? 0.16 : 0.30;
+    var baseY = T.firstPerson ? -0.26 : -0.30;
+    var baseZ = T.firstPerson ? -0.46 : -0.42;
+    var gx = T.ads ? 0 : baseX, gy = T.ads ? -0.16 : baseY, gz = T.ads ? -0.55 : baseZ;
+    var rx = -T.recoil * 0.12, ry = 0, rz = 0;
+    var boltZ = T.viewGun.userData.boltHome ? T.viewGun.userData.boltHome.z : -0.18;
+
     if (T.inspecting > 0) {
+      // V 键快速检视：翻转查看
       var t = 1 - T.inspecting / 1600;
       gx = 0.05; gy = -0.18 + Math.sin(t * Math.PI) * 0.12; gz = -0.42;
-      T.viewGun.rotation.set(Math.sin(t * Math.PI * 2) * 0.25, -0.5 + Math.sin(t * Math.PI) * 0.9, -0.35);
-    } else {
-      T.viewGun.rotation.set(-T.recoil * 0.12, 0, 0);
+      rx = Math.sin(t * Math.PI * 2) * 0.25; ry = -0.5 + Math.sin(t * Math.PI) * 0.9; rz = -0.35;
+    } else if (T.classicInspect > 0) {
+      // J 键经典检视：三段 —— 看左侧 → 看右侧 → 拉枪栓
+      var p = 1 - T.classicInspect / 4200;   // 0→1
+      gx = 0.06; gy = -0.16; gz = -0.40;
+      if (p < 0.28) {                 // 第 1 段：转向看枪械左侧
+        var k = p / 0.28;
+        ry = smooth(k) * 1.15; rz = -0.12; rx = 0.06;
+      } else if (p < 0.56) {          // 第 2 段：转向看枪械右侧
+        var k = (p - 0.28) / 0.28;
+        ry = 1.15 - smooth(k) * 2.3; rz = 0.12; rx = 0.06;
+      } else if (p < 0.82) {          // 第 3 段：拉一下枪栓（后拉再复位）
+        var k = (p - 0.56) / 0.26;
+        ry = -1.15 * (1 - smooth(k)); rz = 0;
+        boltZ = boltZ + Math.sin(Math.PI * k) * 0.26;   // 拉机柄后移
+      } else {                        // 收尾：回正
+        var k = (p - 0.82) / 0.18;
+        ry = -1.15 * (1 - smooth(k)); rz = 0;
+        boltZ = boltZ + Math.sin(Math.PI * Math.min(1, (0.82 + 0.13 - p) / 0.13)) * 0.05;
+      }
     }
+    T.viewGun.rotation.set(rx, ry, rz);
+    if (T.viewGun.userData.bolt) T.viewGun.userData.bolt.position.z = boltZ;
     T.viewGun.position.lerp(new THREE.Vector3(gx, gy + (T.reloadT > 0 ? -0.22 : 0), gz), Math.min(1, dt / 70));
 
     // 阴影光跟随玩家
@@ -681,10 +786,47 @@
     txt(magCount() + ' / ' + reserveCount(), VW - 20, VH - 34, magCount() > 0 ? '#f0e0a0' : '#d0523c', 26, 'right');
     if (T.reloadT > 0) txt('换弹中…', VW / 2, VH / 2 + 70, '#f0c060', 16, 'center');
     if (T.inspecting > 0) txt('检视武器', VW / 2, VH / 2 + 70, '#c9d6b0', 16, 'center');
+    if (T.classicInspect > 0) {
+      var cp = 1 - T.classicInspect / 4200;
+      var clabel = cp < 0.28 ? '查看左侧' : cp < 0.56 ? '查看右侧' : cp < 0.82 ? '拉动枪栓' : '检视完毕';
+      txt('经典检视 · ' + clabel, VW / 2, VH / 2 + 70, '#c9d6b0', 16, 'center');
+    }
 
-    // 击杀 / 提示
+    // 击杀 / 视角提示
     txt('击杀 ' + T.killCount, 20, 30, '#e0a04a', 15);
-    txt('WASD 移动 · Shift 疾跑 · 右键开镜 · 左键开火 · R 换弹 · V 检视 · ESC 退出', VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
+    txt(T.firstPerson ? '第一人称' : '越肩视角', VW - 20, 30, '#8fd8a0', 13, 'right');
+    if (T.viewTipT > 0) txt(T.viewTip, VW / 2, 60, '#e8e0c0', 20, 'center');
+
+    if (!T.paused) {
+      txt('WASD 移动 · Shift 疾跑 · T 视角 · 右键开镜 · 左键开火 · R 换弹 · V 检视 · J 经典检视 · ESC 暂停', VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
+    } else {
+      drawPauseMenu(ctx, txt, rr);
+    }
+  }
+
+  // 暂停菜单（鼠标选择）
+  function drawPauseMenu(ctx, txt, rr) {
+    rr(0, 0, VW, VH, 'rgba(4,8,6,0.66)');
+    rr(VW / 2 - 150, 92, 300, 58, 'rgba(10,20,12,0.92)');
+    txt('战 术 暂 停', VW / 2, 132, '#e8dcb0', 26, 'center');
+
+    var defs = [
+      ['继续游戏', function () { resume(); }],
+      ['切换视角（' + (T.firstPerson ? '第一人称' : '越肩') + '）', function () { toggleView(); }],
+      ['重新开始', function () { start(T.weapon); }],
+      ['退出到大厅', function () { stop(); if (g('exitTPS')) g('exitTPS')(); }]
+    ];
+    T.pauseBtns = [];
+    var bw = 260, bh = 46, bx = VW / 2 - bw / 2, by = 172;
+    for (var i = 0; i < defs.length; i++) {
+      var y = by + i * 58;
+      rr(bx, y, bw, bh, i === 3 ? 'rgba(70,28,22,0.92)' : 'rgba(20,34,22,0.92)');
+      ctx.strokeStyle = 'rgba(120,170,110,0.55)'; ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, y + 0.5, bw - 1, bh - 1);
+      txt(defs[i][0], VW / 2, y + 30, i === 3 ? '#e0a090' : '#d8e4c0', 17, 'center');
+      T.pauseBtns.push({ r: [bx, y, bw, bh], cb: defs[i][1] });
+    }
+    txt('移动鼠标选择菜单项 · ESC 继续游戏', VW / 2, VH - 30, 'rgba(230,224,200,0.6)', 12, 'center');
   }
 
   function frame(dt, ctx) {
@@ -700,16 +842,29 @@
     start: start,
     stop: stop,
     frame: frame,
+    pause: pause,
+    resume: resume,
+    togglePause: togglePause,
+    handlePauseClick: handlePauseClick,
+    toggleView: toggleView,
     get isReady() { return T.ready; },
-    get isActive() { return T.active; }
+    get isActive() { return T.active; },
+    get isPaused() { return T.paused; },
+    get isFirstPerson() { return T.firstPerson; }
   };
   Object.defineProperty(global.TPS3D, 'ready', { get: function () { return T.ready; } });
   Object.defineProperty(global.TPS3D, 'active', { get: function () { return T.active; } });
   // 调试接口（供自动化测试）
   global.TPS3D._debug = {
-    look: function (dx, dy) { T.player.yaw -= dx * 0.0026; T.player.pitch = clamp(T.player.pitch - dy * 0.0022, -0.85, 0.9); },
+    look: function (dx, dy) { T.player.yaw += dx * 0.0026; T.player.pitch = clamp(T.player.pitch - dy * 0.0022, -0.85, 0.9); },
     fire: fire,
     reload: startReload,
+    classicInspect: startClassicInspect,
+    toggleView: toggleView,
+    pause: pause,
+    resume: resume,
+    togglePause: togglePause,
+    clickPause: handlePauseClick,
     inspect: function () { T.inspecting = 1600; },
     ads: function (v) { T.ads = !!v; },
     move: function (code, v) { T.keys[code] = !!v; },
@@ -717,8 +872,10 @@
       return {
         active: T.active, yaw: T.player.yaw, pitch: T.player.pitch,
         x: T.player.x, z: T.player.z, ads: T.ads,
+        paused: T.paused, firstPerson: T.firstPerson,
         enemies: T.enemies.length, kills: T.killCount,
-        mag: magCount(), reloadT: Math.round(T.reloadT), inspecting: Math.round(T.inspecting)
+        mag: magCount(), reloadT: Math.round(T.reloadT), inspecting: Math.round(T.inspecting),
+        classicInspect: Math.round(T.classicInspect), pauseBtns: T.pauseBtns.length
       };
     }
   };

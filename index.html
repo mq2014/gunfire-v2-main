@@ -54,9 +54,13 @@ var keys = {}, just = {};
 var mouse = { x: VW / 2, y: VH / 2, down: false, click: false, rclick: false, wheel: 0 };
 
 window.addEventListener('keydown', function (e) {
-  // TPS 模式：ESC 退出越肩视角回大厅
+  // TPS 模式：ESC 打开/关闭暂停菜单（暂停菜单内用鼠标选择）
   if (state === 'tps') {
-    if (e.code === 'Escape') { e.preventDefault(); exitTPS(); }
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      if (window.TPS3D && TPS3D.togglePause) TPS3D.togglePause();
+      else exitTPS();
+    }
     return;
   }
   // F3：切换 3D / 2D 渲染（全局，任何界面可用）
@@ -3639,8 +3643,15 @@ function frame(ts) {
 
   // TPS 模式：3D 场景由 TPS3D 自行渲染，2D 层只画其 HUD
   if (state === 'tps') {
-    if (window.TPS3D && TPS3D.active) TPS3D.frame(dt, ctx);
+    if (window.TPS3D && TPS3D.active) {
+      TPS3D.frame(dt, ctx);
+      // 暂停菜单：鼠标点击交给 TPS3D 命中处理
+      if (TPS3D.isPaused && mouse.click && TPS3D.handlePauseClick) {
+        TPS3D.handlePauseClick(mouse.x, mouse.y);
+      }
+    }
     just = {};
+    mouse.click = false; mouse.rclick = false;
     requestAnimationFrame(frame);
     return;
   }
@@ -3810,8 +3821,9 @@ var MANUAL_PAGES = [
     '撤离点有红旗每 10 秒召唤敌兵，沿途清剿'
   ]},
   { t: '第 4 页 · 模式与社交', lines: [
-    '3D 战术行动：大厅第一项，越肩视角，WASD 移动 + 鼠标转视角',
-    'TPS 操作：右键开镜、左键开火、右键+左键开镜射击、R 换弹、V 检视、ESC 退出',
+    '3D 战术行动：大厅第一项，WASD 移动 + 鼠标转视角（右移向右）',
+    'TPS：T 切第一/越肩视角，右键开镜、左键开火、R 换弹',
+    'V 快速检视、J 经典检视（左→右→拉枪栓），ESC 暂停可用鼠标选菜单',
     '战役：多关卡推进，向东坚守旗杆 10 秒登机撤离',
     '娱乐关卡（跑酷）：选关攀爬，登顶即胜',
     '1V1 对战：房间内添加在线好友为对手，先赢 4 回合者胜',
