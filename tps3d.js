@@ -262,7 +262,12 @@
     var dark = mat('#15181a', 0.85, 0.12);
     var glove = mat('#2a2f26', 0.9);
     var sleeve = mat('#6a7050', 0.92);
-    var glass = new THREE.MeshStandardMaterial({ color: '#0a1c22', roughness: 0.08, metalness: 0.65, emissive: '#0c2a33', emissiveIntensity: 0.5 });
+    // 镜片：透明玻璃（保留极淡青色反光），开镜时能透过镜片看清场景
+    var glass = new THREE.MeshStandardMaterial({
+      color: '#8fc4cc', roughness: 0.06, metalness: 0.1,
+      transparent: true, opacity: 0.13, depthWrite: false,
+      side: THREE.DoubleSide
+    });
     var lensRim = mat('#3a4148', 0.4, 0.8);
 
     var wk = T.weapon || 'rifle';
@@ -282,7 +287,8 @@
     scope.position.set(0, T.scopeY, -0.52);
     grp.add(scope);
     // 镜筒主体（圆柱，轴向沿 Z）
-    var tube = new THREE.Mesh(new THREE.CylinderGeometry(tubeR, tubeR, tubeLen, 16), metal);
+    // openEnded=true：无端盖，否则金属端盖会挡住透过镜片的视线
+    var tube = new THREE.Mesh(new THREE.CylinderGeometry(tubeR, tubeR, tubeLen, 16, 1, true), metal);
     tube.rotation.x = Math.PI / 2; tube.castShadow = true; scope.add(tube);
     // 前后镜片（深色玻璃 + 金属圈）
     var frontLens = new THREE.Mesh(new THREE.CircleGeometry(tubeR * 0.86, 18), glass);
@@ -822,39 +828,40 @@
     };
     var rr = function (x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
 
-    // 开镜：柔和暗角 + 镜圈 + 密位十字线（不遮挡枪身与镜筒，参考写实 FPS 开镜）
+    // 开镜：柔和暗角 + 镜内准心（十字线与中心点全部落在镜片投影圆内）
     if (T.ads) {
       var cx = VW / 2, cy = VH / 2;
-      // 四周渐暗，中心清晰
-      var vg = ctx.createRadialGradient(cx, cy, VH * 0.20, cx, cy, VH * 0.78);
+      // 准心半径按枪型匹配镜片投影大小，确保十字线端点不超出镜片
+      var wk = T.weapon || 'rifle';
+      var ar = wk === 'pistol' ? 24 : (wk === 'sniper' ? 32 : (wk === 'rocket' ? 40 : 30));
+      // 四周渐暗，中心（镜片区域）完全清晰
+      var vg = ctx.createRadialGradient(cx, cy, ar * 0.9, cx, cy, VH * 0.78);
       vg.addColorStop(0, 'rgba(0,0,0,0)');
-      vg.addColorStop(0.55, 'rgba(0,0,0,0.12)');
-      vg.addColorStop(1, 'rgba(0,0,0,0.72)');
+      vg.addColorStop(0.32, 'rgba(0,0,0,0.10)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.68)');
       ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
-      // 镜圈（视野边缘的内外两道细环）
-      ctx.strokeStyle = 'rgba(8,14,12,0.55)'; ctx.lineWidth = 16;
-      ctx.beginPath(); ctx.arc(cx, cy, VH * 0.44, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = 'rgba(150,190,170,0.22)'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(cx, cy, VH * 0.44 - 9, 0, Math.PI * 2); ctx.stroke();
-      // 密位十字线：主线 + 刻度
-      ctx.strokeStyle = 'rgba(16,26,22,0.9)'; ctx.lineWidth = 1;
+      // 镜下缘细弧（贴合镜片边缘的极淡镜圈，不做大黑环遮挡）
+      ctx.strokeStyle = 'rgba(140,180,160,0.20)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(cx, cy, ar + 4, 0, Math.PI * 2); ctx.stroke();
+      // 镜内十字线：主线长度限制在镜片内 + 中心留空
+      ctx.strokeStyle = 'rgba(18,30,24,0.92)'; ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(cx, cy - VH * 0.40); ctx.lineTo(cx, cy - 7);
-      ctx.moveTo(cx, cy + 7); ctx.lineTo(cx, cy + VH * 0.40);
-      ctx.moveTo(cx - VH * 0.40, cy); ctx.lineTo(cx - 7, cy);
-      ctx.moveTo(cx + 7, cy); ctx.lineTo(cx + VH * 0.40, cy);
+      ctx.moveTo(cx, cy - ar); ctx.lineTo(cx, cy - 6);
+      ctx.moveTo(cx, cy + 6); ctx.lineTo(cx, cy + ar);
+      ctx.moveTo(cx - ar, cy); ctx.lineTo(cx - 6, cy);
+      ctx.moveTo(cx + 6, cy); ctx.lineTo(cx + ar, cy);
       ctx.stroke();
-      // 刻度短线（上下左右各三格）
-      for (var mi = 1; mi <= 3; mi++) {
-        var off = mi * 26;
+      // 密位刻度：两格短横线，收在十字线内
+      for (var mi = 1; mi <= 2; mi++) {
+        var off = mi * ar * 0.42;
         ctx.beginPath();
-        ctx.moveTo(cx - 4, cy + off); ctx.lineTo(cx + 4, cy + off);
-        ctx.moveTo(cx - 4, cy - off); ctx.lineTo(cx + 4, cy - off);
-        ctx.moveTo(cx + off, cy - 4); ctx.lineTo(cx + off, cy + 4);
-        ctx.moveTo(cx - off, cy - 4); ctx.lineTo(cx - off, cy + 4);
+        ctx.moveTo(cx - 3, cy + off); ctx.lineTo(cx + 3, cy + off);
+        ctx.moveTo(cx - 3, cy - off); ctx.lineTo(cx + 3, cy - off);
+        ctx.moveTo(cx + off, cy - 3); ctx.lineTo(cx + off, cy + 3);
+        ctx.moveTo(cx - off, cy - 3); ctx.lineTo(cx - off, cy + 3);
         ctx.stroke();
       }
-      // 中心红点
+      // 中心红点（准心，位于镜片正中）
       ctx.fillStyle = 'rgba(220,70,48,0.95)';
       ctx.beginPath(); ctx.arc(cx, cy, 2, 0, Math.PI * 2); ctx.fill();
     }
