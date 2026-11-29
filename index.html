@@ -6,6 +6,7 @@
 <title>枪林弹雨 V2 · 3D 战役</title>
 <script src="vendor/three.min.js"></script>
 <script src="battle3d.js"></script>
+<script src="tps3d.js"></script>
 <style>
   html,body{margin:0;padding:0;background:#07100a;height:100%;overflow:hidden;
     font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#cfd8c0;}
@@ -14,6 +15,7 @@
     box-shadow:0 0 0 2px #243d1e,0 0 40px #000;}
   #stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;}
   #gl{background:#07100a;}
+  #tpsgl{background:#8fb0c4;display:none;}
   #cv{image-rendering:auto;background:transparent;}
   #tip{position:absolute;bottom:6px;left:0;right:0;text-align:center;font-size:12px;color:#4d6b3c;
     pointer-events:none;}
@@ -23,7 +25,7 @@
 </style>
 </head>
 <body>
-<div id="wrap"><div id="stage"><canvas id="gl"></canvas><canvas id="cv" width="960" height="540"></canvas><div id="modeBadge">3D 模式 · F3 切换</div></div></div>
+<div id="wrap"><div id="stage"><canvas id="gl"></canvas><canvas id="tpsgl"></canvas><canvas id="cv" width="960" height="540"></canvas><div id="modeBadge">3D 模式 · F3 切换</div></div></div>
 <script>
 "use strict";
 
@@ -52,6 +54,11 @@ var keys = {}, just = {};
 var mouse = { x: VW / 2, y: VH / 2, down: false, click: false, rclick: false, wheel: 0 };
 
 window.addEventListener('keydown', function (e) {
+  // TPS 模式：ESC 退出越肩视角回大厅
+  if (state === 'tps') {
+    if (e.code === 'Escape') { e.preventDefault(); exitTPS(); }
+    return;
+  }
   // F3：切换 3D / 2D 渲染（全局，任何界面可用）
   if (e.code === 'F3') {
     e.preventDefault();
@@ -1064,12 +1071,13 @@ function tryPickup() {
         var gk = d.gun;
         if (ownsGun(gk)) {
           player.mag[gk] = WEAPONS[gk].mag;
-          if (player.bar.indexOf(gk) >= 0) { player.wp = gk; player.noGun = false; }
+          // 手中已有枪时保留当前武器，不自动替换
+          if (player.noGun || player.wp === 'knife') { player.wp = gk; player.noGun = false; }
           drops.splice(i, 1); SFX.pick(); return;
         }
         if (!canCarry(gk)) return;   // 武器栏与背包都无空位
         var k = gunKind(gk), slot = freeBarSlot(k);
-        if (slot >= 0) { player.bar[slot] = gk; player.wp = gk; player.noGun = false; }
+        if (slot >= 0) { player.bar[slot] = gk; if (player.noGun || player.wp === 'knife') { player.wp = gk; player.noGun = false; } }
         else { player.bag.push(gk); }
         player.mag[gk] = d.mag; player.lootedValue += gunVal(gk);
         drops.splice(i, 1); SFX.pick(); return;
@@ -1405,6 +1413,10 @@ function bagDropItem(idx) {
 function whDepositGun(wk) {
   var bi = player.bar.indexOf(wk), gi = player.bag.indexOf(wk);
   if (bi < 0 && gi < 0) return;
+  // 进入游戏后（战斗中），武器栏的枪不能直接入仓，需先用背包界面的「卸下」放到背包
+  if (bi >= 0 && shopPause) {
+    bannerText = '战斗中的枪不能直接入仓，先在背包卸下'; bannerT = 1800; return;
+  }
   if (bi >= 0) { player.bar[bi] = null; if (player.wp === wk) pickActiveWp(); }
   else player.bag.splice(gi, 1);
   warehouse.guns.push(wk); SFX.pick();
@@ -2958,6 +2970,23 @@ function drawPixelGun(cx, cy, sc) {
   // 枪口消音器 + 红点
   B(0, 5, 4, 4, K); B(0, 5, 4, 1, E); B(-1, 6, 1, 1, R); B(-1, 8, 1, 1, R);
 }
+/* ===================== 3D 战术行动（越肩 TPS） ===================== */
+function enterTPS() {
+  if (!window.TPS3D || !TPS3D.ready) { bannerText = '3D 模式未就绪'; bannerT = 1600; return; }
+  if (!player) player = newPlayer();
+  // 无武器时给一把突击步枪用于体验
+  if (barFilled() === 0) { player.bar[1] = 'rifle'; player.mag.rifle = WEAPONS.rifle.mag; player.wp = 'rifle'; player.noGun = false; }
+  if (player.bar.indexOf(player.wp) < 0) pickActiveWp();
+  state = 'tps';
+  TPS3D.start(player.wp);
+}
+function exitTPS() {
+  if (window.TPS3D && TPS3D.active) TPS3D.stop();
+  // 同步血量回游戏玩家
+  if (player && player.hp <= 0) { player.hp = 300; player.dead = false; }
+  state = 'home';
+}
+
 function drawHome() {
   // 深棕/暗黑渐变底（废土竞技场氛围）
   var g = ctx.createLinearGradient(0, 0, VW, VH);
@@ -2981,6 +3010,7 @@ function drawHome() {
   // 左侧菜单（低灰度浅灰，悬停点亮 + 红色强调条）
   homeBtns = [];
   var defs = [
+    ['3D 战术行动（越肩视角）', function () { enterTPS(); }],
     ['老兵直接开战', function () { openShop(0); }],
     ['选择关卡', function () { state = 'levelselect'; }],
     ['娱乐关卡（跑酷·选关）', function () { funSelLevel = 0; wsMode = 0; state = 'funlevelselect'; }],
@@ -2988,9 +3018,9 @@ function drawHome() {
     ['好友', function () { loadBackendFriends(); loadFriendRequests(); state = 'friends'; }],
     ['操作说明（4 页）', function () { manualPage = 0; state = 'manual'; }]
   ];
-  var mx = 70, my = 252;
+  var mx = 70, my = 238;
   for (var j = 0; j < defs.length; j++) {
-    var ty = my + j * 52;
+    var ty = my + j * 46;
     var hov = mouse.x > mx - 16 && mouse.x < mx + 400 && mouse.y > ty - 28 && mouse.y < ty + 14;
     if (hov) { ctx.fillStyle = '#e0523c'; ctx.fillRect(mx - 26, ty - 21, 4, 30); }
     txt(defs[j][0], mx, ty, hov ? '#ffffff' : '#9a948a', 26, 'left');
@@ -3260,19 +3290,20 @@ function drawShop() {
       var x = bx + col * (bw + gap), y = cy0 + 20 + row * (bh + 10);
       rr(x, y, bw, bh, owned ? '#241812' : (can ? '#16100e' : '#14100c'));
       rr(x, y, bw, 3, owned ? '#e0a04a' : (can ? '#e0523c' : '#1a120e'));
-      // 武器像素贴图代替文字名称
+      // 武器像素贴图 + 左下角名称标签
       var gi = GUN_IMG[wk];
       if (gi && gi.complete && gi.naturalWidth) {
-        var gsc = Math.min((bw - 36) / gi.naturalWidth, 36 / gi.naturalHeight);
+        var gsc = Math.min((bw - 36) / gi.naturalWidth, 34 / gi.naturalHeight);
         var gdw = gi.naturalWidth * gsc, gdh = gi.naturalHeight * gsc;
-        ctx.drawImage(gi, x + (bw - gdw) / 2, y + 4 + (36 - gdh) / 2, gdw, gdh);
-      } else {
-        txt(w.name, x + bw / 2, y + 26, '#e0a04a', 20, 'center');
+        ctx.drawImage(gi, x + (bw - gdw) / 2, y + 3 + (34 - gdh) / 2, gdw, gdh);
       }
-      txt('伤害 ' + w.dmg + (w.pellets > 1 ? '×' + w.pellets : '') + ' · 弹匣 ' + w.mag, x + bw / 2, y + 56, '#9a948a', 12, 'center');
-      if (owned) txt('✔ 已拥有', x + bw / 2, y + 74, '#e0a04a', 15, 'center');
-      else if (full) txt('背包已满', x + bw / 2, y + 74, '#6a4038', 15, 'center');
-      else txt('购买　' + price + ' 金', x + bw / 2, y + 74, can ? '#e0a04a' : '#777', 15, 'center');
+      // 左下角名称条（贴图左下）
+      rr(x + 4, y + 27, Math.min(bw - 8, w.name.length * 14 + 16), 15, 'rgba(8,12,8,0.82)');
+      txt(w.name, x + 8, y + 38, owned ? '#e0a04a' : '#f0e8c8', 12, 'left');
+      txt('伤害 ' + w.dmg + (w.pellets > 1 ? '×' + w.pellets : '') + ' · 弹匣 ' + w.mag, x + bw / 2, y + 57, '#9a948a', 11, 'center');
+      if (owned) txt('✔ 已拥有', x + bw / 2, y + 73, '#e0a04a', 14, 'center');
+      else if (full) txt('背包已满', x + bw / 2, y + 73, '#6a4038', 14, 'center');
+      else txt('购买　' + price + ' 金', x + bw / 2, y + 73, can ? '#e0a04a' : '#777', 14, 'center');
       (function (wk2, can2) { shopBtns.push({ r: [x, y, bw, bh], cb: function () { if (can2) buyWeapon(wk2); } }); })(wk, can);
     }
     txt('提示：补弹与二级子弹请在「子弹」页购买', VW / 2, cy0 + 216, '#9a948a', 13, 'center');
@@ -3605,6 +3636,15 @@ function frame(ts) {
   }
 
   ctx.clearRect(0, 0, VW, VH);
+
+  // TPS 模式：3D 场景由 TPS3D 自行渲染，2D 层只画其 HUD
+  if (state === 'tps') {
+    if (window.TPS3D && TPS3D.active) TPS3D.frame(dt, ctx);
+    just = {};
+    requestAnimationFrame(frame);
+    return;
+  }
+
   syncBattleLayer();
 
   ctx.save();
@@ -3770,6 +3810,8 @@ var MANUAL_PAGES = [
     '撤离点有红旗每 10 秒召唤敌兵，沿途清剿'
   ]},
   { t: '第 4 页 · 模式与社交', lines: [
+    '3D 战术行动：大厅第一项，越肩视角，WASD 移动 + 鼠标转视角',
+    'TPS 操作：右键开镜、左键开火、右键+左键开镜射击、R 换弹、V 检视、ESC 退出',
     '战役：多关卡推进，向东坚守旗杆 10 秒登机撤离',
     '娱乐关卡（跑酷）：选关攀爬，登顶即胜',
     '1V1 对战：房间内添加在线好友为对手，先赢 4 回合者胜',
@@ -4895,6 +4937,10 @@ if (window.Battle3D) {
     Battle3D.init();
     try { var _3d = localStorage.getItem('gf_3d'); if (_3d === '0') Battle3D.enabled = false; } catch (e2) {}
   } catch (e3) { console.warn('3D 渲染初始化失败，使用 2D 模式', e3); }
+}
+// 初始化越肩 TPS 引擎（与横版 Battle3D 共用 #gl canvas，互斥使用）
+if (window.TPS3D) {
+  try { TPS3D.init(); } catch (e4) { console.warn('TPS 渲染初始化失败', e4); }
 }
 state = 'login';                   // 启动即进入登录界面
 try { var _t = localStorage.getItem('gf_token'); var _n = localStorage.getItem('gf_name'); if (_t) { loginToken = _t; if (_n) loginName = _n; backendFriends = true; state = 'home'; reportPresence('open'); } } catch (e) {}
