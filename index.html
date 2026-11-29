@@ -54,12 +54,14 @@ var keys = {}, just = {};
 var mouse = { x: VW / 2, y: VH / 2, down: false, click: false, rclick: false, wheel: 0 };
 
 window.addEventListener('keydown', function (e) {
-  // TPS 模式：ESC 打开/关闭暂停菜单（暂停菜单内用鼠标选择）
+  // TPS 模式：只有 C 键暂停/恢复并显示鼠标；ESC 被浏览器用于解除指针锁定，这里忽略，
+  // 由 pointerlockchange 自动重新锁定，保证游戏中鼠标始终隐藏、可 360° 连续旋转。
   if (state === 'tps') {
-    if (e.code === 'Escape') {
+    if (e.code === 'KeyC') {
       e.preventDefault();
       if (window.TPS3D && TPS3D.togglePause) TPS3D.togglePause();
-      else exitTPS();
+    } else if (e.code === 'Escape') {
+      e.preventDefault();   // 不让 ESC 触发暂停/退出；丢失的指针锁会自动重锁
     }
     return;
   }
@@ -3813,9 +3815,9 @@ var MANUAL_PAGES = [
   ]},
   { t: '第 4 页 · 模式与社交', lines: [
     '横版战斗固定 3D 渲染（无 2D 切换）；3D 战术行动：大厅第一项',
-    'TPS：T 切第一/越肩视角，鼠标转视角停即停无惯性，1-9 或滚轮选全部 9 把枪',
-    '右键开镜（镜筒在枪上方、对准准星），左键开火、R 换弹',
-    'V 快速检视、J 经典检视（左→右→拉枪栓），ESC 暂停可选武器/菜单',
+    'TPS：T 切第一/越肩视角，空格跳跃，鼠标 360° 停即停无惯性，1-9 或滚轮选全部 9 把枪',
+    '右键开镜（镜筒在枪上方、对准准星），左键开火、R 换弹，开火有后坐力枪口上抬',
+    'V 快速检视、J 经典检视（左→右→拉枪栓），按 C 暂停并显示鼠标（游戏时鼠标始终隐藏）',
     '战役：多关卡推进，向东坚守旗杆 10 秒登机撤离',
     '娱乐关卡（跑酷）：选关攀爬，登顶即胜',
     '1V1 对战：房间内添加在线好友为对手，先赢 4 回合者胜',

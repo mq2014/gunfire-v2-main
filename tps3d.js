@@ -68,10 +68,24 @@
   }
   function releaseLock() {
     T.lockWanted = false;
+    T.relockTries = 0;
+    if (T.relockTimer) { clearTimeout(T.relockTimer); T.relockTimer = 0; }
     try {
       var ex = document.exitPointerLock && document.exitPointerLock();
       if (ex && ex.catch) ex.catch(function () {});
     } catch (e) {}
+  }
+  // 意外解锁后自动重锁：浏览器在 ESC 解锁后有冷却期，需延时重试
+  function scheduleRelock() {
+    if (T.relockTimer || !T.active || T.paused) return;
+    var tries = T.relockTries || 0;
+    if (tries > 6) return;   // 最多重试 6 次（约 6 秒），避免无限循环
+    T.relockTimer = setTimeout(function () {
+      T.relockTimer = 0;
+      if (!T.active || T.paused || document.pointerLockElement === T.canvas) return;
+      T.relockTries = tries + 1;
+      requestLock();
+    }, 350 + tries * 250);
   }
 
   function mat(color, rough, metal) {
@@ -505,6 +519,8 @@
     T.hitMark = 0; T.hitKill = 0; T.hitDmg = 0; T.hitDmgT = 0;
     T.spawnT = 0; T.paused = false; T.firstPerson = false;
     T.weaponTipT = 0; T.viewTipT = 0; T.pauseSub = '';
+    T.relockTries = 0;
+    if (T.relockTimer) { clearTimeout(T.relockTimer); T.relockTimer = 0; }
     T.lastMX = null; T.lastMY = null;   // 重置鼠标增量基准，防止视角跳变
     clearBlood();
     T.ammo = weaponDef().mag; T.reserve = 180;
@@ -534,7 +550,7 @@
     window.addEventListener('keydown', function (e) {
       if (!T.active) return;
       T.keys[e.code] = true;
-      // 暂停态：只响应 ESC（由 index.html 全局处理）与数字键菜单，不接收战斗输入
+      // 暂停态：只响应 C（由 index.html 全局处理，togglePause 恢复）与菜单点击，不接收战斗输入
       if (T.paused) return;
       if (e.code === 'KeyR') startReload();
       if (e.code === 'KeyV' && T.inspecting <= 0 && T.classicInspect <= 0) T.inspecting = 1600;
@@ -569,22 +585,27 @@
     });
     window.addEventListener('contextmenu', function (e) { if (T.active) e.preventDefault(); });
 
-    // 指针锁定状态：ESC / 失焦导致解锁时自动暂停并恢复鼠标；重新锁定时隐藏鼠标
+    // 指针锁定状态：只有主动 pause() 才释放鼠标；ESC/失焦导致的意外解锁会自动重新锁定，
+    // 保证游戏过程中鼠标始终隐藏、可 360° 连续旋转（只有 C 键暂停才显示鼠标）。
     document.addEventListener('pointerlockchange', function () {
       T.pointerLocked = document.pointerLockElement === T.canvas;
       if (!T.active) return;
       if (T.pointerLocked) {
         cursor(true);
         T.lastMX = null; T.lastMY = null;
+        T.relockTries = 0;
       } else if (!T.paused) {
-        // 浏览器按 ESC 会先解除锁定，keydown 可能不会送到页面；这里兜底打开暂停菜单
-        pause();
+        // 非主动暂停的解锁（浏览器 ESC / 切窗口）：保持隐藏并自动重锁
+        cursor(true);
+        scheduleRelock();
       }
     });
     document.addEventListener('pointerlockerror', function () {
-      T.pointerLocked = false;   // 锁定失败时退回增量模式，仍可在游戏区连续转向
+      T.pointerLocked = false;
+      // 浏览器在 ESC 解锁后有约 1 秒的冷却期，期间重锁会被拒；延时重试
+      if (T.active && !T.paused) scheduleRelock();
     });
-    // 鼠标进入游戏区域后点击即可持续锁定旋转，直到 ESC 解锁
+    // 鼠标进入游戏区域后点击即可持续锁定旋转
     var stage = document.getElementById('stage');
     if (stage) stage.addEventListener('mousedown', function () {
       if (T.active && !T.paused && !T.pointerLocked) requestLock();
@@ -681,7 +702,7 @@
     T.keys = {}; T.mouseDown = false; T.ads = false;
     T.lastMX = null; T.lastMY = null;
     cursor(false);                       // 恢复鼠标光标，供菜单选择
-    releaseLock();                       // 解锁指针，ESC 后鼠标可见可选菜单
+    releaseLock();                       // 解锁指针，C 暂停后鼠标可见可选菜单
   }
   function resume() {
     if (!T.active || !T.paused) return;
@@ -694,7 +715,7 @@
   function togglePause() {
     if (!T.active) return;
     if (T.paused) {
-      // 去抖：避免 ESC 退出指针锁定后紧接着的 keydown 立刻又恢复
+      // 去抖：避免暂停瞬间紧接着的 keydown 立刻又恢复
       if (Date.now() - (T.pauseAt || 0) > 250) resume();
     } else pause();
   }
@@ -1187,8 +1208,8 @@
 
     if (!T.paused) {
       var hint = T.pointerLocked
-        ? 'WASD 移动 · Shift 疾跑 · T 视角 · 数字键/滚轮选枪 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · ESC 暂停'
-        : '点击画面锁定鼠标 · 鼠标持续转向直到 ESC · 左键开火 · 右键开镜';
+        ? 'WASD 移动 · Shift 疾跑 · 空格跳跃 · T 视角 · 数字键/滚轮选枪 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · C 暂停'
+        : '点击画面锁定鼠标 · 鼠标 360° 持续转向 · 按 C 暂停并显示鼠标 · 左键开火 · 右键开镜';
       txt(hint, VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
     } else {
       drawPauseMenu(ctx, txt, rr);
@@ -1243,7 +1264,7 @@
       txt(defs[i][0], bx + bw / 2, y + (twoCol ? 26 : 28), isExit ? '#e0a090' : '#d8e4c0', twoCol ? 14 : 16, 'center');
       T.pauseBtns.push({ r: [bx, y, bw, bh], cb: defs[i][1] });
     }
-    txt('移动鼠标选择菜单项 · ESC 继续游戏', VW / 2, VH - 30, 'rgba(230,224,200,0.6)', 12, 'center');
+    txt('移动鼠标选择菜单项 · 按 C 继续游戏', VW / 2, VH - 30, 'rgba(230,224,200,0.6)', 12, 'center');
   }
 
   function frame(dt, ctx) {
@@ -1337,6 +1358,7 @@
         enemies: T.enemies.length, kills: T.killCount,
         hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
         bloods: T.bloods.length, pointerLocked: T.pointerLocked,
+        relockTries: T.relockTries || 0, relockPending: !!T.relockTimer,
         mag: magCount(), reloadT: Math.round(T.reloadT), inspecting: Math.round(T.inspecting),
         classicInspect: Math.round(T.classicInspect), pauseBtns: T.pauseBtns.length,
         weapon: T.weapon, slot: T.slot, loadout: T.loadout.slice(), scopeY: T.scopeY,
