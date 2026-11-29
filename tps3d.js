@@ -26,6 +26,9 @@
     reloadT: 0, fireT: 0, recoil: 0,
     ammo: 0, reserve: 180,   // TPS 独立备弹（不影响原战役弹药）
     weapon: 'rifle', viewGun: null, muzzle: null, bodyMesh: null,
+    loadout: [], slot: 0,    // 3D 模式可用武器（复用武器栏 bar），当前槽位
+    scopeY: 0.19,            // 镜筒中心相对枪组的高度（开镜对齐用）
+    weaponTipT: 0, weaponTip: '',
     mats: {}, sceneObjs: [],
     hitMark: 0, killCount: 0, elapsed: 0,
     spawnT: 0, maxEnemies: 6,
@@ -259,13 +262,42 @@
     var dark = mat('#15181a', 0.85, 0.12);
     var glove = mat('#2a2f26', 0.9);
     var sleeve = mat('#6a7050', 0.92);
+    var glass = new THREE.MeshStandardMaterial({ color: '#0a1c22', roughness: 0.08, metalness: 0.65, emissive: '#0c2a33', emissiveIntensity: 0.5 });
+    var lensRim = mat('#3a4148', 0.4, 0.8);
 
-    box(0.16, 0.14, 0.9, metal, 0, 0, -0.35, grp);       // 机匣
-    box(0.08, 0.07, 0.7, metal, 0, 0.015, -1.0, grp);     // 枪管
-    box(0.1, 0.26, 0.14, dark, 0, -0.18, -0.35, grp);     // 弹匣
-    box(0.1, 0.2, 0.12, dark, 0, -0.16, 0.02, grp);       // 握把
-    box(0.12, 0.06, 0.1, metal, 0, 0.12, -0.45, grp);     // 瞄具
-    box(0.16, 0.1, 0.3, dark, 0, -0.02, 0.2, grp);        // 枪托
+    var wk = T.weapon || 'rifle';
+    var barrelLen = wk === 'sniper' ? 1.05 : wk === 'smg' ? 0.45 : wk === 'pistol' ? 0.34 : 0.7;
+    var barrelZ = -0.65 - barrelLen / 2;
+    var tubeLen = wk === 'sniper' ? 0.6 : 0.46;
+    var tubeR = wk === 'rocket' ? 0.11 : 0.085;
+
+    box(0.16, 0.14, 0.9, metal, 0, 0, -0.35, grp);          // 机匣
+    box(0.08, 0.07, barrelLen, metal, 0, 0.015, barrelZ, grp); // 枪管
+    box(0.1, wk === 'mg' ? 0.32 : 0.26, 0.14, dark, 0, -0.18, -0.35, grp); // 弹匣
+    box(0.1, 0.2, 0.12, dark, 0, -0.16, 0.02, grp);         // 握把
+    if (wk !== 'pistol') box(0.16, 0.1, 0.3, dark, 0, -0.02, 0.2, grp); // 枪托
+
+    // ===== 瞄准镜（架在枪管上方，圆柱镜身 + 前后镜片 + 支架）=====
+    var scope = new THREE.Group();
+    scope.position.set(0, T.scopeY, -0.52);
+    grp.add(scope);
+    // 镜筒主体（圆柱，轴向沿 Z）
+    var tube = new THREE.Mesh(new THREE.CylinderGeometry(tubeR, tubeR, tubeLen, 16), metal);
+    tube.rotation.x = Math.PI / 2; tube.castShadow = true; scope.add(tube);
+    // 前后镜片（深色玻璃 + 金属圈）
+    var frontLens = new THREE.Mesh(new THREE.CircleGeometry(tubeR * 0.86, 18), glass);
+    frontLens.position.z = -tubeLen / 2 - 0.002; scope.add(frontLens);
+    var frontRim = new THREE.Mesh(new THREE.TorusGeometry(tubeR * 0.94, 0.014, 8, 18), lensRim);
+    frontRim.position.z = -tubeLen / 2 - 0.004; scope.add(frontRim);
+    var rearLens = new THREE.Mesh(new THREE.CircleGeometry(tubeR * 0.7, 18), glass);
+    rearLens.position.z = tubeLen / 2 + 0.002; scope.add(rearLens);
+    // 调节旋钮
+    box(0.05, 0.05, 0.05, lensRim, 0, 0.1, 0, scope);
+    box(0.04, 0.04, 0.04, lensRim, 0.1, 0, 0, scope);
+    // 镜架（连接镜筒与机匣）
+    box(0.05, 0.1, 0.07, dark, 0, -0.13, -0.12, scope);
+    box(0.05, 0.1, 0.07, dark, 0, -0.13, 0.12, scope);
+    grp.userData.scope = scope;
 
     // 拉机柄（枪栓）：J 键经典检视时后拉
     var bolt = box(0.13, 0.07, 0.16, metal, 0.12, 0.09, -0.18, grp);
@@ -279,7 +311,7 @@
     box(0.19, 0.28, 0.22, sleeve, -0.02, -0.3, -0.7, grp);
 
     // 枪口位置（用于曳光弹起点）
-    var muzzle = new THREE.Object3D(); muzzle.position.set(0, 0.02, -1.35); grp.add(muzzle);
+    var muzzle = new THREE.Object3D(); muzzle.position.set(0, 0.02, barrelZ - barrelLen / 2 - 0.02); grp.add(muzzle);
     grp.userData.muzzle = muzzle;
     grp.userData.handR = handR; grp.userData.handL = handL;
     return grp;
@@ -312,12 +344,14 @@
   /* ---------- 开始 / 停止 ---------- */
   function start(weapon) {
     if (!T.ready) return;
-    T.weapon = weapon || (g('player') && g('player').wp) || 'rifle';
+    // 构建可选武器列表（武器栏里装备的枪），优先装备当前手持枪
+    buildLoadout(weapon || (g('player') && g('player').wp));
     T.player.x = 0; T.player.z = 12; T.player.yaw = 0; T.player.pitch = 0;
     T.player.hp = T.player.maxHp = 1000;
     T.reloadT = 0; T.fireT = 0; T.inspecting = 0; T.classicInspect = 0; T.ads = false;
     T.mouseDown = false; T.recoil = 0; T.killCount = 0; T.elapsed = 0;
     T.hitMark = 0; T.spawnT = 0; T.paused = false; T.firstPerson = false;
+    T.weaponTipT = 0; T.pauseSub = '';
     T.ammo = weaponDef().mag; T.reserve = 180;
     killAllEnemies();
     for (var i = 0; i < 4; i++) spawnEnemy();
@@ -356,6 +390,10 @@
       if (e.code === 'KeyV' && T.inspecting <= 0 && T.classicInspect <= 0) T.inspecting = 1600;
       if (e.code === 'KeyJ' && T.inspecting <= 0 && T.classicInspect <= 0) startClassicInspect();
       if (e.code === 'KeyT') toggleView();
+      // 数字键 1/2/3 选择武器栏对应枪
+      if (e.code === 'Digit1') selectWeapon(0);
+      if (e.code === 'Digit2') selectWeapon(1);
+      if (e.code === 'Digit3') selectWeapon(2);
       if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
     });
     window.addEventListener('keyup', function (e) { T.keys[e.code] = false; });
@@ -389,12 +427,48 @@
       T.player.yaw += dx * 0.0026;
       T.player.pitch = clamp(T.player.pitch - dy * 0.0022, -0.85, 0.9);
     });
+    // 滚轮切枪
+    window.addEventListener('wheel', function (e) {
+      if (!T.active || T.paused) return;
+      if (T.loadout.length < 2) return;
+      e.preventDefault();
+      cycleWeapon(e.deltaY > 0 ? 1 : -1);
+    }, { passive: false });
   }
 
   /* ---------- 武器数据（复用游戏内 WEAPONS） ---------- */
   function weaponDef() {
     var W = g('WEAPONS');
     return (W && W[T.weapon]) || { mag: 30, rate: 130, dmg: 18, pellets: 1, spread: 0.05, range: 600, auto: true, reload: 1500 };
+  }
+  // 3D 模式可用武器：取玩家武器栏 bar 里装备的枪（排除刀），按 1/2/3 或滚轮切换
+  function buildLoadout(preferred) {
+    var p = g('player'), out = [];
+    if (p && p.bar) {
+      for (var i = 0; i < p.bar.length; i++) {
+        var k = p.bar[i];
+        if (k && k !== 'knife' && g('WEAPONS') && g('WEAPONS')[k]) out.push(k);
+      }
+    }
+    if (!out.length) out = ['rifle'];
+    var idx = preferred ? out.indexOf(preferred) : -1;
+    T.slot = idx >= 0 ? idx : 0;
+    T.weapon = out[T.slot];
+    T.loadout = out;
+  }
+  function selectWeapon(i) {
+    if (T.paused || T.reloadT > 0 || T.inspecting > 0 || T.classicInspect > 0) return;
+    if (!T.loadout.length || i < 0 || i >= T.loadout.length || i === T.slot) return;
+    T.slot = i; T.weapon = T.loadout[i];
+    T.ammo = weaponDef().mag; T.reserve = 180;   // 切枪重置弹匣与备弹
+    T.reloadT = 0; T.fireT = 0; T.ads = false; T.recoil = 0;
+    T.weaponTip = weaponDef().name + ' 已装备'; T.weaponTipT = 1300;
+    updateGunModel();
+    if (g('SFX') && g('SFX').pick) g('SFX').pick();
+  }
+  function cycleWeapon(dir) {
+    if (!T.loadout.length) return;
+    selectWeapon((T.slot + dir + T.loadout.length) % T.loadout.length);
   }
   function magCount() { return T.ammo; }
   function setMag(v) { T.ammo = v; }
@@ -435,6 +509,7 @@
   function resume() {
     if (!T.active || !T.paused) return;
     T.paused = false;
+    T.pauseSub = '';
     cursor(true);
     try {
       var pl = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
@@ -461,10 +536,14 @@
   }
 
   function updateGunModel() {
-    if (!T.viewGun) return;
-    // 依据武器类型微调模型比例
-    var w = weaponDef();
-    var s = T.weapon === 'pistol' ? 0.62 : (T.weapon === 'sniper' ? 1.28 : (T.weapon === 'mg' ? 1.15 : 1));
+    // 切枪：按武器类型调整镜筒高度与模型比例，并重建视图模型体现枪型差异
+    var wk = T.weapon || 'rifle';
+    T.scopeY = wk === 'sniper' ? 0.24 : wk === 'pistol' ? 0.16 : 0.19;
+    var s = wk === 'pistol' ? 0.66 : (wk === 'sniper' ? 1.3 : (wk === 'mg' ? 1.15 : (wk === 'smg' ? 0.92 : 1)));
+    if (!T.viewGun || !T.camera) return;
+    T.camera.remove(T.viewGun);
+    T.viewGun = makeViewModel();
+    T.camera.add(T.viewGun);
     T.viewGun.scale.setScalar(s);
   }
 
@@ -553,6 +632,7 @@
     if (T.inspecting > 0) T.inspecting -= dt;
     if (T.classicInspect > 0) T.classicInspect -= dt;
     if (T.viewTipT > 0) T.viewTipT -= dt;
+    if (T.weaponTipT > 0) T.weaponTipT -= dt;
 
     // 换弹
     if (T.reloadT > 0) {
@@ -627,7 +707,11 @@
     var baseX = T.firstPerson ? 0.16 : 0.30;
     var baseY = T.firstPerson ? -0.26 : -0.30;
     var baseZ = T.firstPerson ? -0.46 : -0.42;
-    var gx = T.ads ? 0 : baseX, gy = T.ads ? -0.16 : baseY, gz = T.ads ? -0.55 : baseZ;
+    // 开镜：把镜筒中心（枪组局部 y=scopeY，乘以缩放）对齐到准星（相机 y=0），
+    // 于是镜子落在画面正中、枪身自然沉在镜子下方；焦平面 z 略微拉近让镜筒更清晰。
+    var gunS = T.viewGun.scale.x || 1;
+    var aimY = -T.scopeY * gunS;
+    var gx = T.ads ? 0 : baseX, gy = T.ads ? aimY : baseY, gz = T.ads ? -0.5 : baseZ;
     var rx = -T.recoil * 0.12, ry = 0, rz = 0;
     var boltZ = T.viewGun.userData.boltHome ? T.viewGun.userData.boltHome.z : -0.18;
 
@@ -738,22 +822,41 @@
     };
     var rr = function (x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
 
-    // 开镜遮罩
+    // 开镜：柔和暗角 + 镜圈 + 密位十字线（不遮挡枪身与镜筒，参考写实 FPS 开镜）
     if (T.ads) {
-      ctx.fillStyle = 'rgba(0,0,0,0.92)';
+      var cx = VW / 2, cy = VH / 2;
+      // 四周渐暗，中心清晰
+      var vg = ctx.createRadialGradient(cx, cy, VH * 0.20, cx, cy, VH * 0.78);
+      vg.addColorStop(0, 'rgba(0,0,0,0)');
+      vg.addColorStop(0.55, 'rgba(0,0,0,0.12)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.72)');
+      ctx.fillStyle = vg; ctx.fillRect(0, 0, VW, VH);
+      // 镜圈（视野边缘的内外两道细环）
+      ctx.strokeStyle = 'rgba(8,14,12,0.55)'; ctx.lineWidth = 16;
+      ctx.beginPath(); ctx.arc(cx, cy, VH * 0.44, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = 'rgba(150,190,170,0.22)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(cx, cy, VH * 0.44 - 9, 0, Math.PI * 2); ctx.stroke();
+      // 密位十字线：主线 + 刻度
+      ctx.strokeStyle = 'rgba(16,26,22,0.9)'; ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.rect(0, 0, VW, VH);
-      ctx.arc(VW / 2, VH / 2, VH * 0.42, 0, Math.PI * 2, true);
-      ctx.fill('evenodd');
-      // 镜筒十字线
-      ctx.strokeStyle = 'rgba(20,28,24,0.85)'; ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(VW / 2, VH / 2 - 40); ctx.lineTo(VW / 2, VH / 2 - 8);
-      ctx.moveTo(VW / 2, VH / 2 + 8); ctx.lineTo(VW / 2, VH / 2 + 40);
-      ctx.moveTo(VW / 2 - 40, VH / 2); ctx.lineTo(VW / 2 - 8, VH / 2);
-      ctx.moveTo(VW / 2 + 8, VH / 2); ctx.lineTo(VW / 2 + 40, VH / 2);
+      ctx.moveTo(cx, cy - VH * 0.40); ctx.lineTo(cx, cy - 7);
+      ctx.moveTo(cx, cy + 7); ctx.lineTo(cx, cy + VH * 0.40);
+      ctx.moveTo(cx - VH * 0.40, cy); ctx.lineTo(cx - 7, cy);
+      ctx.moveTo(cx + 7, cy); ctx.lineTo(cx + VH * 0.40, cy);
       ctx.stroke();
-      ctx.fillStyle = 'rgba(200,60,40,0.9)'; ctx.fillRect(VW / 2 - 1, VH / 2 - 1, 2, 2);
+      // 刻度短线（上下左右各三格）
+      for (var mi = 1; mi <= 3; mi++) {
+        var off = mi * 26;
+        ctx.beginPath();
+        ctx.moveTo(cx - 4, cy + off); ctx.lineTo(cx + 4, cy + off);
+        ctx.moveTo(cx - 4, cy - off); ctx.lineTo(cx + 4, cy - off);
+        ctx.moveTo(cx + off, cy - 4); ctx.lineTo(cx + off, cy + 4);
+        ctx.moveTo(cx - off, cy - 4); ctx.lineTo(cx - off, cy + 4);
+        ctx.stroke();
+      }
+      // 中心红点
+      ctx.fillStyle = 'rgba(220,70,48,0.95)';
+      ctx.beginPath(); ctx.arc(cx, cy, 2, 0, Math.PI * 2); ctx.fill();
     }
 
     // 准星（腰射）
@@ -787,6 +890,21 @@
     var w = weaponDef();
     txt((w.name || T.weapon), VW - 20, VH - 58, '#e8e0c0', 15, 'right');
     txt(magCount() + ' / ' + reserveCount(), VW - 20, VH - 34, magCount() > 0 ? '#f0e0a0' : '#d0523c', 26, 'right');
+
+    // 武器栏（右下，显示 1/2/3 三把枪，当前槽高亮）
+    if (T.loadout.length) {
+      var wx = VW - 20;
+      for (var wi = T.loadout.length - 1; wi >= 0; wi--) {
+        var wn = (g('WEAPONS') && g('WEAPONS')[T.loadout[wi]]) ? g('WEAPONS')[T.loadout[wi]].name : T.loadout[wi];
+        var active = wi === T.slot;
+        var label = (wi + 1) + ' ' + wn;
+        ctx.font = '12px "Microsoft YaHei",sans-serif';
+        var lw = ctx.measureText(label).width + 14;
+        wx -= lw + 4;
+        rr(wx, VH - 84, lw, 20, active ? 'rgba(160,110,40,0.85)' : 'rgba(12,18,12,0.62)');
+        txt(label, wx + 7, VH - 70, active ? '#fff0c0' : '#9aa48a', 12);
+      }
+    }
     if (T.reloadT > 0) txt('换弹中…', VW / 2, VH / 2 + 70, '#f0c060', 16, 'center');
     if (T.inspecting > 0) txt('检视武器', VW / 2, VH / 2 + 70, '#c9d6b0', 16, 'center');
     if (T.classicInspect > 0) {
@@ -799,34 +917,51 @@
     txt('击杀 ' + T.killCount, 20, 30, '#e0a04a', 15);
     txt(T.firstPerson ? '第一人称' : '越肩视角', VW - 20, 30, '#8fd8a0', 13, 'right');
     if (T.viewTipT > 0) txt(T.viewTip, VW / 2, 60, '#e8e0c0', 20, 'center');
+    if (T.weaponTipT > 0) txt(T.weaponTip, VW / 2, 88, '#f0c060', 16, 'center');
 
     if (!T.paused) {
-      txt('WASD 移动 · Shift 疾跑 · T 视角 · 右键开镜 · 左键开火 · R 换弹 · V 检视 · J 经典检视 · ESC 暂停', VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
+      txt('WASD 移动 · Shift 疾跑 · T 视角 · 1/2/3 或滚轮选枪 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · ESC 暂停', VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
     } else {
       drawPauseMenu(ctx, txt, rr);
     }
   }
 
-  // 暂停菜单（鼠标选择）
+  // 暂停菜单（鼠标选择），含武器选择子页
   function drawPauseMenu(ctx, txt, rr) {
     rr(0, 0, VW, VH, 'rgba(4,8,6,0.66)');
     rr(VW / 2 - 150, 92, 300, 58, 'rgba(10,20,12,0.92)');
-    txt('战 术 暂 停', VW / 2, 132, '#e8dcb0', 26, 'center');
+    txt(T.pauseSub === 'weapon' ? '武 器 选 择' : '战 术 暂 停', VW / 2, 132, '#e8dcb0', 26, 'center');
 
-    var defs = [
-      ['继续游戏', function () { resume(); }],
-      ['切换视角（' + (T.firstPerson ? '第一人称' : '越肩') + '）', function () { toggleView(); }],
-      ['重新开始', function () { start(T.weapon); }],
-      ['退出到大厅', function () { stop(); if (g('exitTPS')) g('exitTPS')(); }]
-    ];
+    var defs;
+    if (T.pauseSub === 'weapon') {
+      defs = [];
+      for (var wi = 0; wi < T.loadout.length; wi++) {
+        (function (idx) {
+          var wname = (g('WEAPONS') && g('WEAPONS')[T.loadout[idx]]) ? g('WEAPONS')[T.loadout[idx]].name : T.loadout[idx];
+          defs.push([(idx + 1) + '  ' + wname + (idx === T.slot ? '  ✔ 当前' : ''), function () {
+            selectWeapon(idx); T.pauseSub = ''; resume();
+          }]);
+        })(wi);
+      }
+      defs.push(['← 返回', function () { T.pauseSub = ''; }]);
+    } else {
+      defs = [
+        ['继续游戏', function () { resume(); }],
+        ['选择武器（当前：' + ((g('WEAPONS') && g('WEAPONS')[T.weapon]) ? g('WEAPONS')[T.weapon].name : T.weapon) + '）', function () { T.pauseSub = 'weapon'; }],
+        ['切换视角（' + (T.firstPerson ? '第一人称' : '越肩') + '）', function () { toggleView(); }],
+        ['重新开始', function () { start(T.weapon); }],
+        ['退出到大厅', function () { stop(); if (g('exitTPS')) g('exitTPS')(); }]
+      ];
+    }
     T.pauseBtns = [];
-    var bw = 260, bh = 46, bx = VW / 2 - bw / 2, by = 172;
+    var bw = 300, bh = 42, bx = VW / 2 - bw / 2, by = 168;
     for (var i = 0; i < defs.length; i++) {
-      var y = by + i * 58;
-      rr(bx, y, bw, bh, i === 3 ? 'rgba(70,28,22,0.92)' : 'rgba(20,34,22,0.92)');
+      var y = by + i * 50;
+      var isExit = !T.pauseSub && i === defs.length - 1;
+      rr(bx, y, bw, bh, isExit ? 'rgba(70,28,22,0.92)' : 'rgba(20,34,22,0.92)');
       ctx.strokeStyle = 'rgba(120,170,110,0.55)'; ctx.lineWidth = 1;
       ctx.strokeRect(bx + 0.5, y + 0.5, bw - 1, bh - 1);
-      txt(defs[i][0], VW / 2, y + 30, i === 3 ? '#e0a090' : '#d8e4c0', 17, 'center');
+      txt(defs[i][0], VW / 2, y + 28, isExit ? '#e0a090' : '#d8e4c0', 16, 'center');
       T.pauseBtns.push({ r: [bx, y, bw, bh], cb: defs[i][1] });
     }
     txt('移动鼠标选择菜单项 · ESC 继续游戏', VW / 2, VH - 30, 'rgba(230,224,200,0.6)', 12, 'center');
@@ -850,6 +985,8 @@
     togglePause: togglePause,
     handlePauseClick: handlePauseClick,
     toggleView: toggleView,
+    selectWeapon: selectWeapon,
+    cycleWeapon: cycleWeapon,
     get isReady() { return T.ready; },
     get isActive() { return T.active; },
     get isPaused() { return T.paused; },
@@ -864,6 +1001,8 @@
     reload: startReload,
     classicInspect: startClassicInspect,
     toggleView: toggleView,
+    selectWeapon: selectWeapon,
+    cycleWeapon: cycleWeapon,
     pause: pause,
     resume: resume,
     togglePause: togglePause,
@@ -878,7 +1017,9 @@
         paused: T.paused, firstPerson: T.firstPerson,
         enemies: T.enemies.length, kills: T.killCount,
         mag: magCount(), reloadT: Math.round(T.reloadT), inspecting: Math.round(T.inspecting),
-        classicInspect: Math.round(T.classicInspect), pauseBtns: T.pauseBtns.length
+        classicInspect: Math.round(T.classicInspect), pauseBtns: T.pauseBtns.length,
+        weapon: T.weapon, slot: T.slot, loadout: T.loadout.slice(), scopeY: T.scopeY,
+        pauseSub: T.pauseSub
       };
     }
   };
