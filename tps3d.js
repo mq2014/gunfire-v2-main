@@ -66,6 +66,9 @@
     if (!T.active || T.paused || T.dead || !T.canvas || document.pointerLockElement === T.canvas) return;
     T.lockWanted = true;
     try {
+      // 元素必须可见且已完成布局；display:none 或未 reflow 时浏览器会静默拒绝锁定
+      T.canvas.style.display = 'block';
+      void T.canvas.offsetWidth;
       var p = T.canvas.requestPointerLock && T.canvas.requestPointerLock();
       if (p && p.catch) p.catch(function () {});
     } catch (e) {}
@@ -671,6 +674,9 @@
   function bindInput() {
     window.addEventListener('keydown', function (e) {
       if (!T.active) return;
+      // 键盘事件同样是用户手势：若首次锁定被浏览器拒绝（rAF 丢手势 / ESC 冷却期），
+      // 玩家按任意键时再试一次，保证鼠标真正锁上、不受窗口边界限制
+      if (!T.paused && !T.dead && document.pointerLockElement !== T.canvas) requestLock();
       T.keys[e.code] = true;
       // 暂停 / 阵亡：只响应 ESC（由 index.html 全局处理）与菜单点击，不接收战斗输入
       if (T.paused || T.dead) return;
@@ -1023,6 +1029,25 @@
   function update(dt) {
     if (!T.active || T.paused) return;   // 暂停：冻结全部游戏逻辑
     T.elapsed += dt;
+
+    // 降级方案：指针锁定被禁用时（内嵌预览 iframe、浏览器拒绝、ESC 冷却期），
+    // 鼠标贴到画面边缘就按方向持续转向，移回中间立即停止 —— 仍能 360° 无死角旋转。
+    // 一旦真正锁定就完全不启用，所以不影响「停即停无惯性」。
+    if (document.pointerLockElement !== T.canvas && T.lastMX != null && T.canvas) {
+      var br = T.canvas.getBoundingClientRect();
+      if (br.width > 0 && br.height > 0) {
+        var fx = (T.lastMX - br.left) / br.width;
+        var fy = (T.lastMY - br.top) / br.height;
+        var ez = 0.10;
+        var ex = fx < ez ? fx / ez - 1 : (fx > 1 - ez ? (fx - (1 - ez)) / ez : 0);
+        var ey = fy < ez ? fy / ez - 1 : (fy > 1 - ez ? (fy - (1 - ez)) / ez : 0);
+        if (ex !== 0 || ey !== 0) {
+          var ek = dt / 1000 * 2.8;
+          T.player.yaw += clamp(ex, -1, 1) * ek;
+          T.player.pitch -= clamp(ey, -1, 1) * ek;
+        }
+      }
+    }
     if (T.fireT > 0) T.fireT -= dt;
     if (T.hitMark > 0) T.hitMark -= dt;
     if (T.hitKill > 0) T.hitKill -= dt;
@@ -1103,6 +1128,10 @@
           break;
         }
       }
+      // 抬头/翻转时相机不能钻到地面以下：地面是单面材质，从背面看会被遮挡成黑屏，
+      // 这就是垂直方向的「死角」。把相机高度限制在地面之上，朝向仍由完整 pitch 决定，
+      // 因此画面可以连续翻转 360° 而不中断、不穿模。
+      camPos.y = clamp(camPos.y, 0.55, eye.y + 1.6);
       T.camera.position.copy(camPos);
     }
     // 用欧拉角直接构造朝向：'YXZ' 下 rotation.x=pitch、rotation.y=-yaw 恰好得到上面的 dir。
@@ -1112,7 +1141,8 @@
 
     // 玩家身体 + 行走动画：腿部交替、手臂反向摆动、身体起伏与轻侧倾
     if (T.bodyMesh) {
-      T.bodyMesh.visible = !T.ads && !T.firstPerson && !T.dead;
+      // 相机贴到地面附近时隐藏身体，避免看到腿部/身体内部穿模
+      T.bodyMesh.visible = !T.ads && !T.firstPerson && !T.dead && T.camera.position.y > 0.95;
       if (T.bodyMesh.visible) {
         var amp = T.moveAmt * (T.player.onGround ? 1 : 0.3);
         var sw = Math.sin(T.walkPhase) * 0.62 * amp;
@@ -1478,6 +1508,10 @@
         ? 'WASD 无限制移动 · Shift 疾跑 · 空格跳跃 · Q/E 左右探头 · T 视角 · 鼠标 360° 无死角旋转 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · ESC 暂停'
         : '点击画面锁定鼠标 · 鼠标 360° 无死角旋转 · 按 ESC 暂停并显示鼠标 · 左键开火 · 右键开镜';
       txt(hint, VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
+      // 指针未锁定（浏览器拒绝了首次请求）时给出醒目提示：点击画面即可重新锁定并无限旋转
+      if (!T.pointerLocked) {
+        txt('点击画面锁定鼠标 · 或把鼠标移到画面边缘持续旋转', VW / 2, VH / 2 + 62, 'rgba(240,208,112,0.9)', 15, 'center');
+      }
     } else {
       drawPauseMenu(ctx, txt, rr);
     }

@@ -117,6 +117,24 @@ cv.addEventListener('mousedown', function (e) {
   var r = cv.getBoundingClientRect();
   mouse.x = (e.clientX - r.left) * (VW / r.width);
   mouse.y = (e.clientY - r.top) * (VH / r.height);
+  // 3D 战术行动：requestPointerLock 必须在「用户手势」内调用。
+  // 菜单点击的实际状态切换发生在 rAF 帧循环里（已丢失手势），且 #tpsgl 原本 display:none，
+  // 两件事都会让浏览器静默拒绝锁定 —— 结果鼠标撞到窗口边缘就转不动。
+  // 所以在这个 mousedown 手势里先显示画布、强制布局并预先锁定。
+  if (e.button === 0 && state === 'home' && !showHelp && homeBtns.length) {
+    var r0 = homeBtns[0].r;
+    if (r0 && mouse.x > r0[0] && mouse.x < r0[0] + r0[2] && mouse.y > r0[1] && mouse.y < r0[1] + r0[3]) {
+      var gl3 = document.getElementById('tpsgl');
+      if (gl3 && gl3.requestPointerLock) {
+        gl3.style.display = 'block';
+        void gl3.offsetWidth;               // 强制 reflow，确保浏览器认为元素可见
+        try {
+          var pl = gl3.requestPointerLock();
+          if (pl && pl.catch) pl.catch(function () {});
+        } catch (err) {}
+      }
+    }
+  }
   if (e.button === 1) {            // 鼠标中键：发射手雷（按下瞄准、松开投掷）
     if (state === 'play' && player && !player.dead) grenAiming = true;
     e.preventDefault();            // 阻止浏览器中键自动滚动
@@ -3819,6 +3837,8 @@ var MANUAL_PAGES = [
     'WASD 可无限制移动（地面/远景无限延展）；集装箱、木箱均为实体，撞上会贴墙滑行而不能穿过',
     '右键开镜（镜筒在枪上方、对准准星），左键开火、R 换弹，开火有后坐力枪口上抬',
     'V 快速检视、J 经典检视（左→右→拉枪栓）；按 ESC 暂停并显示鼠标，游戏时鼠标始终隐藏',
+    '鼠标进入战斗即自动锁定；若环境禁用锁定，移到画面边缘也能持续旋转，移回中间立即停',
+    '垂直方向同样无死角：抬头翻转时镜头不会钻到地下，画面可连续翻转 360°',
     '生命归零即阵亡：显示结算并可鼠标选择再来一局 / 退出大厅，8 秒后自动返回',
     '战役：多关卡推进，向东坚守旗杆 10 秒登机撤离',
     '娱乐关卡（跑酷）：选关攀爬，登顶即胜',
