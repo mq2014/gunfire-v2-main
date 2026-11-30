@@ -37,7 +37,7 @@
     obstacles: [], obstaclesOn: true, backdrop: null, ground: null, groundTile: 160 / 26,   // 无限场地 + 实体碰撞
     hitMark: 0, hitKill: 0, hitDmg: 0, hitDmgT: 0, killCount: 0, elapsed: 0,
     bloods: [], bloodGeo: null,
-    pointerLocked: false, lockWanted: false,
+    pointerLocked: false, lockWanted: false, blurred: false,
     spawnT: 0, maxEnemies: 6,
     dom: null,
     lastT: 0
@@ -637,7 +637,7 @@
     T.lean = 0; T.leanTarget = 0; T.walkPhase = 0; T.moveAmt = 0;
     T.obstaclesOn = true;
     T.weaponTipT = 0; T.viewTipT = 0; T.pauseSub = '';
-    T.relockTries = 0;
+    T.relockTries = 0; T.blurred = false;
     if (T.relockTimer) { clearTimeout(T.relockTimer); T.relockTimer = 0; }
     T.lastMX = null; T.lastMY = null;   // 重置鼠标增量基准，防止视角跳变
     clearBlood();
@@ -656,6 +656,7 @@
   function stop() {
     T.active = false;
     T.keys = {}; T.mouseDown = false; T.ads = false; T.paused = false;
+    T.blurred = false;
     T.dead = false; T.deadT = 0; T.deathBtns = []; T.hurtFlash = 0;
     T.lean = 0; T.leanTarget = 0;
     T.lastMX = null; T.lastMY = null;
@@ -671,7 +672,7 @@
     window.addEventListener('keydown', function (e) {
       if (!T.active) return;
       T.keys[e.code] = true;
-      // 暂停 / 阵亡：只响应 C（由 index.html 全局处理）与菜单点击，不接收战斗输入
+      // 暂停 / 阵亡：只响应 ESC（由 index.html 全局处理）与菜单点击，不接收战斗输入
       if (T.paused || T.dead) return;
       if (e.code === 'KeyR') startReload();
       if (e.code === 'KeyV' && T.inspecting <= 0 && T.classicInspect <= 0) T.inspecting = 1600;
@@ -691,7 +692,7 @@
       if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
     });
     window.addEventListener('keyup', function (e) { T.keys[e.code] = false; });
-    window.addEventListener('blur', function () { T.keys = {}; T.mouseDown = false; });
+    window.addEventListener('blur', function () { T.keys = {}; T.mouseDown = false; T.blurred = true; });
 
     // 注意：#cv 在 #tpsgl 上层盖住画布，真实点击落在 #cv 上。
     // 因此鼠标监听必须绑在 window（事件冒泡），不能绑在 T.canvas，否则永远收不到开火/开镜。
@@ -709,25 +710,44 @@
     });
     window.addEventListener('contextmenu', function (e) { if (T.active && !T.dead) e.preventDefault(); });
 
-    // 指针锁定状态：只有主动 pause() 才释放鼠标；ESC/失焦导致的意外解锁会自动重新锁定，
-    // 保证游戏过程中鼠标始终隐藏、可 360° 连续旋转（只有 C 键暂停才显示鼠标）。
+    // 指针锁定状态：战斗时锁定指针、隐藏鼠标，可 360° 无死角连续旋转；
+    // 只有按 ESC 暂停才显示鼠标。Chrome 在锁定态按 ESC 会强制解锁且通常不派发 keydown，
+    // 所以「确实锁定过、又非失焦」的解锁直接视为按 ESC，兜底进入暂停。
     document.addEventListener('pointerlockchange', function () {
+      var wasLocked = T.pointerLocked;
       T.pointerLocked = document.pointerLockElement === T.canvas;
       if (!T.active || T.dead) return;
       if (T.pointerLocked) {
         cursor(true);
         T.lastMX = null; T.lastMY = null;
         T.relockTries = 0;
-      } else if (!T.paused) {
-        // 非主动暂停的解锁（浏览器 ESC / 切窗口）：保持隐藏并自动重锁
-        cursor(true);
-        scheduleRelock();
+        return;
       }
+      if (T.paused) return;
+      // 浏览器在「锁定请求失败」时也会派发一次 change（且 pointerLockElement 为 null），
+      // 之前并未真正锁定，这不是按 ESC 解锁：忽略即可，鼠标继续隐藏
+      if (!wasLocked) { cursor(true); return; }
+      // 切出窗口导致的解锁：不弹暂停菜单、不显示鼠标，回来后点击画面重新锁定
+      if (T.blurred) {
+        cursor(true);
+        T.lockWanted = false;
+        return;
+      }
+      pause();      // ESC 暂停：显示鼠标光标与暂停菜单
     });
     document.addEventListener('pointerlockerror', function () {
       T.pointerLocked = false;
-      // 浏览器在 ESC 解锁后有约 1 秒的冷却期，期间重锁会被拒；延时重试
+      // 浏览器在 ESC 解锁后有约 1 秒冷却期，恢复游戏时重锁可能被拒；延时重试
       if (T.active && !T.paused && !T.dead) scheduleRelock();
+    });
+    window.addEventListener('focus', function () {
+      T.blurred = false;
+      // 从别的窗口切回来：保持鼠标隐藏，并尝试重新锁定以继续 360° 旋转
+      if (T.active && !T.paused && !T.dead && !T.pointerLocked) {
+        T.relockTries = 0;
+        requestLock();
+        scheduleRelock();
+      }
     });
     // 鼠标进入游戏区域后点击即可持续锁定旋转
     var stage = document.getElementById('stage');
@@ -827,15 +847,18 @@
     T.keys = {}; T.mouseDown = false; T.ads = false;
     T.lastMX = null; T.lastMY = null;
     cursor(false);                       // 恢复鼠标光标，供菜单选择
-    releaseLock();                       // 解锁指针，C 暂停后鼠标可见可选菜单
+    releaseLock();                       // 解锁指针，ESC 暂停后鼠标可见可选菜单
   }
   function resume() {
     if (!T.active || !T.paused || T.dead) return;
     T.paused = false;
     T.pauseSub = '';
     T.lastMX = null; T.lastMY = null;
-    cursor(true);
+    cursor(true);                        // 继续游戏：鼠标重新隐藏
     requestLock();
+    // ESC 解锁后浏览器有冷却期，首次重锁可能失败，延时兜底重试
+    T.relockTries = 0;
+    scheduleRelock();
   }
   function togglePause() {
     if (!T.active) return;
@@ -1452,8 +1475,8 @@
 
     if (!T.paused) {
       var hint = T.pointerLocked
-        ? 'WASD 无限制移动 · Shift 疾跑 · 空格跳跃 · Q/E 左右探头 · T 视角 · 鼠标 360° 自由旋转 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · C 暂停'
-        : '点击画面锁定鼠标 · 鼠标 360° 自由旋转 · 按 C 暂停并显示鼠标 · 左键开火 · 右键开镜';
+        ? 'WASD 无限制移动 · Shift 疾跑 · 空格跳跃 · Q/E 左右探头 · T 视角 · 鼠标 360° 无死角旋转 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · ESC 暂停'
+        : '点击画面锁定鼠标 · 鼠标 360° 无死角旋转 · 按 ESC 暂停并显示鼠标 · 左键开火 · 右键开镜';
       txt(hint, VW / 2, VH - 14, 'rgba(230,224,200,0.55)', 11, 'center');
     } else {
       drawPauseMenu(ctx, txt, rr);
@@ -1508,7 +1531,7 @@
       txt(defs[i][0], bx + bw / 2, y + (twoCol ? 26 : 28), isExit ? '#e0a090' : '#d8e4c0', twoCol ? 14 : 16, 'center');
       T.pauseBtns.push({ r: [bx, y, bw, bh], cb: defs[i][1] });
     }
-    txt('移动鼠标选择菜单项 · 按 C 继续游戏', VW / 2, VH - 30, 'rgba(230,224,200,0.6)', 12, 'center');
+    txt('移动鼠标选择菜单项 · 按 ESC 继续游戏', VW / 2, VH - 30, 'rgba(230,224,200,0.6)', 12, 'center');
   }
 
   function frame(dt, ctx) {
@@ -1599,6 +1622,8 @@
       return { dot: +cd.dot(want).toFixed(4), hit: hits.length > 0, dist: +cp.distanceTo(e.mesh.position).toFixed(1), camY: +cp.y.toFixed(2), enemyY: +e.mesh.position.y.toFixed(2) };
     },
     ads: function (v) { T.ads = !!v; },
+    // 模拟「浏览器 ESC 强制解锁指针」：测试 pointerlockchange 兜底暂停用
+    simulateEscUnlock: function () { T.pointerLocked = true; document.dispatchEvent(new Event('pointerlockchange')); },
     move: function (code, v) { T.keys[code] = !!v; },
     lean: function (dir) { T.leanTarget = dir < 0 ? -1 : (dir > 0 ? 1 : 0); },
     hurt: function (n) { hurtPlayer(n == null ? 18 : n); },

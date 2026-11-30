@@ -54,14 +54,13 @@ var keys = {}, just = {};
 var mouse = { x: VW / 2, y: VH / 2, down: false, click: false, rclick: false, wheel: 0 };
 
 window.addEventListener('keydown', function (e) {
-  // TPS 模式：只有 C 键暂停/恢复并显示鼠标；ESC 被浏览器用于解除指针锁定，这里忽略，
-  // 由 pointerlockchange 自动重新锁定，保证游戏中鼠标始终隐藏、可 360° 连续旋转。
+  // TPS 模式：进入战斗后鼠标全程隐藏、可 360° 无死角旋转；只有 ESC 暂停/恢复才显示鼠标。
+  // 注意：Chrome 在指针锁定状态按 ESC 会强制解锁，且往往不派发该 keydown，
+  // 因此 tps3d.js 的 pointerlockchange 会兜底调用 pause()；两处都触发时由 pauseAt 去抖。
   if (state === 'tps') {
-    if (e.code === 'KeyC') {
+    if (e.code === 'Escape') {
       e.preventDefault();
       if (window.TPS3D && TPS3D.togglePause) TPS3D.togglePause();
-    } else if (e.code === 'Escape') {
-      e.preventDefault();   // 不让 ESC 触发暂停/退出；丢失的指针锁会自动重锁
     }
     return;
   }
@@ -3819,7 +3818,7 @@ var MANUAL_PAGES = [
     'TPS：T 切第一/越肩视角，Q/E 左右探头，空格跳跃，鼠标 360° 无死角旋转且画面持续跟随',
     'WASD 可无限制移动（地面/远景无限延展）；集装箱、木箱均为实体，撞上会贴墙滑行而不能穿过',
     '右键开镜（镜筒在枪上方、对准准星），左键开火、R 换弹，开火有后坐力枪口上抬',
-    'V 快速检视、J 经典检视（左→右→拉枪栓）；按 C 暂停并显示鼠标，游戏时鼠标始终隐藏',
+    'V 快速检视、J 经典检视（左→右→拉枪栓）；按 ESC 暂停并显示鼠标，游戏时鼠标始终隐藏',
     '生命归零即阵亡：显示结算并可鼠标选择再来一局 / 退出大厅，8 秒后自动返回',
     '战役：多关卡推进，向东坚守旗杆 10 秒登机撤离',
     '娱乐关卡（跑酷）：选关攀爬，登顶即胜',
