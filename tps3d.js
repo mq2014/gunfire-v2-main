@@ -20,7 +20,7 @@
     renderer: null, scene: null, camera: null,
     canvas: null,
     player: { x: 0, z: 0, y: 0, vy: 0, onGround: true, yaw: 0, pitch: 0, hp: 1000, maxHp: 1000 },
-    enemies: [], tracers: [], shells: [],
+    enemies: [], tracers: [], shells: [], pickups: [],   // pickups=击杀掉落的弹药包
     keys: {}, mouseDown: false, ads: false, inspecting: 0, classicInspect: 0,
     lastMX: null, lastMY: null,   // 鼠标上次坐标（增量式转视角，停即停无惯性）
     // 鼠标增量按「帧」消费：事件只累积，渲染帧统一施加，避免一帧内事件数忽多忽少造成画面一顿一顿
@@ -676,6 +676,44 @@
     T.enemies.length = 0;
   }
 
+  /* ---------- 击杀掉落：子弹包（靠近自动拾取，+50 发备弹） ---------- */
+  function spawnAmmoPickup(x, z) {
+    var grp = new THREE.Group();
+    box(0.42, 0.26, 0.30, mat('#8a6a2c', 0.62, 0.35), 0, 0.16, 0, grp);
+    box(0.46, 0.06, 0.33, mat('#c9a44a', 0.45, 0.55), 0, 0.32, 0, grp);
+    for (var bi = -1; bi <= 1; bi++) cyl(0.045, 0.045, 0.18, mat('#e8c45e', 0.35, 0.7), bi * 0.11, 0.44, 0, grp);
+    var ring = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.025, 6, 20),
+      new THREE.MeshBasicMaterial({ color: 0xffd479, transparent: true, opacity: 0.65, depthWrite: false }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = 0.04; grp.add(ring);
+    grp.position.set(x, 0, z);
+    T.scene.add(grp);
+    T.pickups.push({ mesh: grp, x: x, z: z, life: 45000, phase: rnd() * 6.28 });
+  }
+
+  function clearPickups() {
+    for (var i = 0; i < T.pickups.length; i++) T.scene.remove(T.pickups[i].mesh);
+    T.pickups.length = 0;
+  }
+
+  function updatePickups(dt) {
+    for (var i = T.pickups.length - 1; i >= 0; i--) {
+      var p = T.pickups[i];
+      p.life -= dt;
+      p.phase += dt / 1000;
+      p.mesh.rotation.y = p.phase * 1.1;
+      p.mesh.position.y = 0.05 + Math.sin(p.phase * 2.2) * 0.06;
+      var dx = p.x - T.player.x, dz = p.z - T.player.z;
+      if (dx * dx + dz * dz < 3.24) {          // 1.8m 内自动拾取
+        T.reserve += 50;                        // addReserve() 是换弹扣减，这里必须直接增加
+        T.weaponTip = '子弹包  +50 发'; T.weaponTipT = 1600;
+        if (g('SFX') && g('SFX').pick) g('SFX').pick();
+        T.scene.remove(p.mesh); T.pickups.splice(i, 1);
+        continue;
+      }
+      if (p.life <= 0) { T.scene.remove(p.mesh); T.pickups.splice(i, 1); }
+    }
+  }
+
   /* ---------- 开始 / 停止 ---------- */
   function start(weapon) {
     if (!T.ready) return;
@@ -702,6 +740,7 @@
     if (T.relockTimer) { clearTimeout(T.relockTimer); T.relockTimer = 0; }
     T.lastMX = null; T.lastMY = null;   // 重置鼠标增量基准，防止视角跳变
     clearBlood();
+    clearPickups();
     T.ammo = weaponDef().mag; T.reserve = 180;
     killAllEnemies();
     for (var i = 0; i < 4; i++) spawnEnemy();
@@ -724,6 +763,7 @@
     T.canvas.style.display = '';
     if (T.bodyMesh) T.bodyMesh.visible = false;
     clearBlood();
+    clearPickups();
     cursor(false);
     releaseLock();
   }
@@ -1099,6 +1139,7 @@
       e.hp = 0; e.dead = true; e.deadT = 0; T.killCount++;
       T.hitMark = 320; T.hitKill = 520;
       spawnBlood(point, 2.6);
+      spawnAmmoPickup(e.mesh.position.x, e.mesh.position.z);   // 每名敌人必掉一个子弹包
       if (g('SFX') && g('SFX').die) g('SFX').die();
       var p = g('player'); if (p) p.coins += 2;
     }
@@ -1412,6 +1453,7 @@
     T.keyLight.target.updateMatrixWorld();
 
     updateEnemies(dt);
+    updatePickups(dt);      // 击杀掉落的弹药包：浮动、靠近拾取、超时回收
 
     // 曳光弹衰减
     for (var i = T.tracers.length - 1; i >= 0; i--) {
@@ -1866,6 +1908,16 @@
         return { hp: Math.round(e.hp), dead: e.dead, x: +e.mesh.position.x.toFixed(2), z: +e.mesh.position.z.toFixed(2), hitT: Math.round(e.hitT) };
       });
     },
+    // 确定性击杀（回归测试用）：走与真实命中完全相同的 damageEnemy 路径，保证会掉落子弹包
+    killEnemy: function (i) {
+      var e = T.enemies[i || 0]; if (!e || e.dead) return false;
+      return damageEnemy(e, 999, null, e.mesh.position.clone().setY(1.2));
+    },
+    pickupInfo: function () {
+      return T.pickups.map(function (p) {
+        return { x: +p.x.toFixed(2), z: +p.z.toFixed(2), life: Math.round(p.life) };
+      });
+    },
     aimAtEnemy: function (i) {
       var e = T.enemies[i || 0]; if (!e || e.dead) return false;
       var p = e.mesh.position;
@@ -1956,6 +2008,7 @@
         walkPhase: +T.walkPhase.toFixed(2), moveAmt: +T.moveAmt.toFixed(3),
         obstacles: T.obstacles.length, deathBtns: T.deathBtns.length,
         enemies: T.enemies.length, kills: T.killCount,
+        pickups: T.pickups.length, reserve: reserveCount(),
         hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
         bloods: T.bloods.length, pointerLocked: T.pointerLocked,
         lockBlocked: !!T.lockBlocked, lockFails: T.lockFails || 0, lockHintT: Math.round(T.lockHintT || 0),

@@ -480,7 +480,18 @@
     gem.castShadow = true; grp.add(gem);
     var ring = new THREE.Mesh(new THREE.TorusGeometry(9, 0.7, 6, 16), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 }));
     grp.add(ring);
-    grp.userData.gem = gem; grp.userData.ring = ring;
+    // 子弹包：黄铜弹药箱 + 三颗立起的子弹，与宝石类掉落一眼可区分
+    var pack = new THREE.Group();
+    var caseM = new THREE.Mesh(new THREE.BoxGeometry(13, 8, 9), mat('#8a6a2c', 0.62, 0.35));
+    caseM.castShadow = true; pack.add(caseM);
+    var lid = new THREE.Mesh(new THREE.BoxGeometry(13.6, 2, 9.6), mat('#c9a44a', 0.45, 0.55));
+    lid.position.y = 4.8; lid.castShadow = true; pack.add(lid);
+    for (var bi = -1; bi <= 1; bi++) {
+      var bullet = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 5, 8), mat('#e8c45e', 0.35, 0.7));
+      bullet.position.set(bi * 3.6, 8.2, 0); bullet.castShadow = true; pack.add(bullet);
+    }
+    pack.visible = false; grp.add(pack);
+    grp.userData.gem = gem; grp.userData.ring = ring; grp.userData.pack = pack;
     grp.visible = false;
     return grp;
   }
@@ -492,6 +503,7 @@
       return g('cardCol') ? g('cardCol')(d.lv || d.tier || 1) : '#a06ad0';
     }
     if (type === 'item') return g('itemCol') ? g('itemCol')(d.tier) : '#7fd8a0';
+    if (type === 'ammo') return '#e0a83c';
     if (type === 'gren') return '#6a7a3a';
     return '#c9d6b0';
   }
@@ -505,10 +517,17 @@
       var m = getPool(B.drops, n, makeDrop);
       n++; m.visible = true;
       m.position.set(d.x + 7, -(d.y + 7 + Math.sin(t + i) * 2), 30);
-      m.userData.gem.material.color.set(dropColor(d));
-      m.userData.ring.material.color.set(dropColor(d));
+      // 子弹包用弹药箱模型，其余掉落仍用宝石 + 光环（池化复用时每帧重置可见性）
+      var isAmmo = d.type === 'ammo';
+      m.userData.gem.visible = !isAmmo;
+      m.userData.ring.visible = !isAmmo;
+      m.userData.pack.visible = isAmmo;
+      if (!isAmmo) {
+        m.userData.gem.material.color.set(dropColor(d));
+        m.userData.ring.material.color.set(dropColor(d));
+      }
       m.rotation.y = t * 1.4 + i;
-      var pulse = d.gold ? 1.25 + Math.sin(t * 2) * 0.18 : 1;
+      var pulse = d.gold ? 1.25 + Math.sin(t * 2) * 0.18 : (isAmmo ? 1.1 : 1);
       m.scale.setScalar(pulse);
     }
     for (var k = n; k < B.drops.length; k++) B.drops[k].visible = false;

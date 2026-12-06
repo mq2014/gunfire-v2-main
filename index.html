@@ -905,6 +905,8 @@ function hurtEnemy(e, dmg, raw) {
     stats.kills++;
     corpses.push({ x: e.x, y: e.y, face: e.face, helm: e.t.helm, t: 0 });
     for (var i = 0; i < 8; i++) puff(e.x + 9, e.y + 18, 1, '#a04030', 2);
+    // 每名敌人被击杀必掉一个子弹包：靠近即可拾取，回复 50 发备弹
+    drops.push({ type: 'ammo', ammo: 50, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
     if (Math.random() < 0.4) drops.push({ type: 'gun', gun: e.t.drop, mag: WEAPONS[e.t.drop].mag, x: e.x, y: e.y + 20, w: 26, h: 12, t: 0, vy: 0 });
     if (Math.random() < 0.25) drops.push({ type: 'gren', x: e.x + 4, y: e.y + 20, w: 12, h: 12, t: 0, vy: 0 });
     if (!funMode && Math.random() < 0.85) drops.push({ type: 'coin', val: Math.max(2, Math.floor(e.t.hp / 30)), x: e.x + 4, y: e.y + 20, w: 10, h: 10, t: 0, vy: 0 });
@@ -917,6 +919,8 @@ function killEnemy(e) {
   stats.kills++;
   corpses.push({ x: e.x, y: e.y, face: e.face, helm: e.t.helm, t: 0 });
   for (var i = 0; i < 8; i++) puff(e.x + 9, e.y + 18, 1, '#a04030', 2);
+  // 每名敌人被击杀必掉一个子弹包：靠近即可拾取，回复 50 发备弹
+  drops.push({ type: 'ammo', ammo: 50, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
   if (Math.random() < 0.4) drops.push({ type: 'gun', gun: e.t.drop, mag: WEAPONS[e.t.drop].mag, x: e.x, y: e.y + 20, w: 26, h: 12, t: 0, vy: 0 });
   if (Math.random() < 0.25) drops.push({ type: 'gren', x: e.x + 4, y: e.y + 20, w: 12, h: 12, t: 0, vy: 0 });
   if (!funMode && Math.random() < 0.85) drops.push({ type: 'coin', val: Math.max(2, Math.floor(e.t.hp / 30)), x: e.x + 4, y: e.y + 20, w: 10, h: 10, t: 0, vy: 0 });
@@ -1082,6 +1086,7 @@ function tryPickup() {
     var d = drops[i];
     if (Math.abs((d.x + d.w / 2) - (player.x + player.w / 2)) < 24 && Math.abs((d.y + d.h / 2) - (player.y + player.h / 2)) < 30) {
       if (d.type === 'gren') { if (player.grens < GREN_CAP) { player.grens++; player.lootedValue += SHOP_PRICES.grenade; } drops.splice(i, 1); SFX.pick(); return; }
+      if (d.type === 'ammo') { player.reserve += (d.ammo || 50); bannerText = '子弹包  +' + (d.ammo || 50) + ' 发'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); return; }
       if (d.type === 'gun') {
         var gk = d.gun;
         if (ownsGun(gk)) {
@@ -2136,7 +2141,8 @@ function stepDrops(dt) {
     else if (player && !player.dead) {
       var near = Math.abs((d.x + d.w / 2) - (player.x + player.w / 2)) < 22 && Math.abs((d.y + d.h / 2) - (player.y + player.h / 2)) < 30;
       if (near) {
-        if (d.type === 'coin') { player.coins += d.val; player.lootedValue += d.val; drops.splice(i, 1); SFX.pick(); }
+        if (d.type === 'ammo') { player.reserve += (d.ammo || 50); bannerText = '子弹包  +' + (d.ammo || 50) + ' 发'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); }
+        else if (d.type === 'coin') { player.coins += d.val; player.lootedValue += d.val; drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'card') { player.cards[d.lv].push(CARD_DURA); player.lootedValue += (CARD_PRICES[d.lv] || 0); drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'sell') { player.sell[d.lv] = (player.sell[d.lv] || 0) + 1; player.lootedValue += sellVal(d.lv); drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'item') {
@@ -2484,20 +2490,24 @@ function syncBattleLayer() {
   var gl = document.getElementById('gl');
   var badge = document.getElementById('modeBadge');
   if (!gl) return;
-  var active = isBattleState() && window.Battle3D && Battle3D.ready;
+  // 战斗画面恒为 3D：不再因 3D 层未就绪而隐藏画布并回退到 2D 战场
+  var active = isBattleState();
   gl.style.display = active ? 'block' : 'none';
   if (badge) {
     badge.textContent = '3D 模式';
     badge.style.display = (active || state === 'home') ? 'block' : 'none';
   }
 }
-// 战场绘制：固定用 Three.js 画 3D 实体，2D canvas 只叠加文字信息层
+// 战场绘制：所有模式统一用 Three.js 画 3D 实体，2D canvas 只叠加文字信息层。
+// 原有的 drawWorld() 原始 2D 战场已彻底停用：任何情况下都不再回退成 2D 画面。
 function drawBattleWorld() {
   if (window.Battle3D && Battle3D.ready) {
     Battle3D.render();
     drawWorldInfo();            // 血条 / 名字 / 掉落标签 / 准星等文字信息
   } else {
-    drawWorld();                // 3D 初始化失败时的兜底（正常不会出现）
+    // 3D 层尚未就绪时只给一个提示，绝不绘制 2D 战场
+    ctx.fillStyle = '#10160f'; ctx.fillRect(0, 0, VW, VH);
+    txt('3D 战场加载中…', VW / 2, VH / 2, '#c9d6b0', 22, 'center');
   }
 }
 // 3D 模式下的 2D 信息层：从 drawWorld 中抽出的纯文字 / 血条部分（不含实体几何）
@@ -2507,7 +2517,10 @@ function drawWorldInfo() {
     var d = drops[di];
     var dx = d.x - cam.x;
     if (dx < -60 || dx > VW + 60) continue;
-    if (d.type === 'coin') {
+    if (d.type === 'ammo') {
+      txt('+' + (d.ammo || 50), dx + 7, d.y - 4, '#ffd479', 11, 'center');
+      txt('子弹包', dx + 7, d.y + 23, '#e0b060', 9, 'center');
+    } else if (d.type === 'coin') {
       txt(String(d.val), dx + 5, d.y + 8, '#7a4a00', 9, 'center');
     } else if (d.type === 'card') {
       txt('K' + d.lv, dx + 7, d.y - 4, cardCol(d.lv), 9, 'center');
@@ -3025,10 +3038,10 @@ function drawHome() {
   homeBtns = [];
   var defs = [
     ['3D 战术行动（越肩视角）', function () { enterTPS(); }],
-    ['老兵直接开战', function () { openShop(0); }],
-    ['选择关卡', function () { state = 'levelselect'; }],
-    ['娱乐关卡（跑酷·选关）', function () { funSelLevel = 0; wsMode = 0; state = 'funlevelselect'; }],
-    ['1V1 对战', function () { openDuelRoom(); }],
+    ['老兵直接开战 · 3D 战役', function () { openShop(0); }],
+    ['选择关卡 · 3D 战役', function () { state = 'levelselect'; }],
+    ['娱乐关卡 · 3D 跑酷选关', function () { funSelLevel = 0; wsMode = 0; state = 'funlevelselect'; }],
+    ['1V1 对战 · 3D 竞技场', function () { openDuelRoom(); }],
     ['好友', function () { loadBackendFriends(); loadFriendRequests(); state = 'friends'; }],
     ['操作说明（4 页）', function () { manualPage = 0; state = 'manual'; }]
   ];
@@ -3832,7 +3845,7 @@ var MANUAL_PAGES = [
     '撤离点有红旗每 10 秒召唤敌兵，沿途清剿'
   ]},
   { t: '第 4 页 · 模式与社交', lines: [
-    '横版战斗固定 3D 渲染（无 2D 切换）；3D 战术行动：大厅第一项',
+    '所有模式均为 3D 渲染，原始 2D 战场已彻底移除；横版战役保留爬梯、换枪与商城，越肩视角在大厅第一项',
     'TPS：T 切第一/越肩视角，Q/E 左右探头，空格跳跃，鼠标 360° 无死角旋转且画面持续跟随',
     'WASD 可无限制移动（地面/远景无限延展）；集装箱、木箱均为实体，撞上会贴墙滑行而不能穿过',
     '右键开镜（镜筒在枪上方、对准准星），左键开火、R 换弹，开火有后坐力枪口上抬',
@@ -4959,10 +4972,10 @@ TH = Object.assign({}, BASE, LEVELS[0].theme);
 genWorld(0);
 player = newPlayer();
 stats = { kills: 0, deaths: 0, killStreak: 0, shots: 0 };
-// 初始化 3D 渲染层（3D 为唯一模式；仅当 WebGL 不可用才兜底原始 2D）
+// 初始化 3D 渲染层（3D 为唯一模式；不提供任何 2D 战场兜底）
 if (window.Battle3D) {
   try { Battle3D.init(); }
-  catch (e3) { console.warn('3D 渲染初始化失败，使用 2D 兜底', e3); }
+  catch (e3) { console.warn('3D 渲染初始化失败', e3); }
 }
 // 初始化越肩 TPS 引擎（与横版 Battle3D 共用 #gl canvas，互斥使用）
 if (window.TPS3D) {
