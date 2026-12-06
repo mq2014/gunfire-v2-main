@@ -3939,6 +3939,14 @@ function localLogin(n, a, p) {
   }
   u.push({ name: n, account: a, password: p }); saveUsers(u); loginName = n; loginToken = ''; loginMsg = ''; pushLoginHistory(n, a, p); state = 'home';
 }
+// 游客模式：跳过账号体系，直接进入大厅体验全部单机玩法
+function enterGuest() {
+  loginName = '游客';
+  loginToken = '';
+  backendFriends = false;
+  loginMsg = '';
+  state = 'home';
+}
 // —— 登录历史（本地存储，密码打码显示）——
 var loginHistory = [];
 function loadLoginHistory() { try { var r = localStorage.getItem('gf_login_history'); if (r) loginHistory = JSON.parse(r) || []; } catch (e) {} }
@@ -3986,7 +3994,16 @@ function drawLogin() {
   rr(sbx, sby, sbw, sbh, shov ? '#3a1a14' : '#201512'); rr(sbx, sby, sbw, 2, '#e0523c');
   txt('登 录 / 注 册', sbx + sbw / 2, sby + 30, shov ? '#fff' : '#e8d8c8', 17, 'center');
   loginBtns.push({ r: [sbx, sby, sbw, sbh], cb: tryLogin });
+
+  // 游客试玩：无需账号，直接进入大厅（GitHub Pages 无后端时也能完整单机游玩）
+  var gbx = 282, gbw = 188;
+  var ghov = mouse.x > gbx && mouse.x < gbx + gbw && mouse.y > sby && mouse.y < sby + sbh;
+  rr(gbx, sby, gbw, sbh, ghov ? '#1e3320' : '#132018'); rr(gbx, sby, gbw, 2, '#5aa06a');
+  txt('游客试玩（免登录）', gbx + gbw / 2, sby + 30, ghov ? '#fff' : '#bfe0c4', 16, 'center');
+  loginBtns.push({ r: [gbx, sby, gbw, sbh], cb: enterGuest });
+
   if (loginMsg) txt(loginMsg, 70, sby + sbh + 22, '#e0a04a', 14, 'left');
+  txt('游客模式可直接体验全部单机玩法；好友与 1V1 需登录', 70, sby + sbh + 42, '#7a8a76', 12, 'left');
 
   // 右侧：像素武器原画 + 武器名
   drawPixelGun(732, 116, 6);

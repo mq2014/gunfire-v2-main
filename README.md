@@ -12,7 +12,7 @@
 
 一款网页射击对战游戏。前端以 Three.js 渲染 3D 战场，后端用 Cloudflare Pages Functions + D1 数据库提供账号、好友、在线状态与决斗邀请等真实联网能力。
 
-> **在线游玩**：[GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/?v=20261206) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206) — 无需登录，浏览器直接开玩。
+> **在线游玩**：[GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/?v=20261206) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206) — 打开后点击「游客试玩（免登录）」即可直接开玩。
 
 > 作品仍在迭代中，仓库随开发进度同步。
 
@@ -60,7 +60,7 @@
 
 ## 在线游玩
 
-点击下方链接即可在浏览器中直接游玩（无需登录）：
+点击下方链接，在登录页点击「游客试玩（免登录）」即可直接游玩：
 
 - [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/?v=20261206)（随 `main` 分支自动更新）
 - [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206)
