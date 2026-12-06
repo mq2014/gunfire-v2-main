@@ -12,6 +12,8 @@
 
 一款网页射击对战游戏。前端以 Three.js 渲染 3D 战场，后端用 Cloudflare Pages Functions + D1 数据库提供账号、好友、在线状态与决斗邀请等真实联网能力。
 
+> **在线游玩**：[GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK) — 无需登录，浏览器直接开玩。
+
 > 作品仍在迭代中，仓库随开发进度同步。
 
 ## 3D 渲染层（本次改造）
@@ -56,9 +58,9 @@
 - 靠近即自动拾取，**备弹 +50 发**；横版也可用右键拾取，HUD 弹出「子弹包 +50 发」，掉落物上方显示 `+50 / 子弹包` 标签。
 - 横版走 `drops` 数组（`type: 'ammo'`、`ammo: 50`），`battle3d.js` 用黄铜弹药箱 + 三颗立起子弹的独立模型渲染，与宝石类掉落一眼可区分；TPS 走 `TPS3D` 的 `pickups`，1.8m 内自动拾取，45 秒后自动回收，重开局清空。
 
-## 在线试玩
+## 在线游玩
 
-点击下方链接即可在浏览器中直接体验（无需登录）：
+点击下方链接即可在浏览器中直接游玩（无需登录）：
 
 - [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/)（随 `main` 分支自动更新）
 - [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK)
