@@ -39,6 +39,8 @@
     weapon: 'rifle', viewGun: null, muzzle: null, bodyMesh: null,
     // 枪箱配件：stats=10 项属性汇总，parts=各槽配件；canted=X 侧瞄（需装镭射）
     stats: null, parts: {}, canted: false, cantedT: 0, adsBlend: 0,
+    // 腰射：出厂精度百分比（不满）、准心目标距离、近/中/远三档
+    hipPct: 34, hipDist: 0, hipTier: 2,
     laserBeam: null, laserDot: null, laserHit: null, laserJitter: { x: 0, y: 0 },
     loadout: [], slot: 0,    // 3D 模式可用武器（复用武器栏 bar），当前槽位
     scopeY: 0.19,            // 镜筒中心相对枪组的高度（开镜对齐用）
@@ -259,6 +261,56 @@
   }
   function modStat(k) { return (T.stats || defaultStats())[k] || 0; }
   function modMul(k, base) { return 1 + modStat(k) / base; }
+
+  /* ---------- 腰射：出厂不满 + 近 / 中 / 远 三步散布 ----------
+   * 不装配件时每把枪的腰射精度都只有出厂底子，堆满配件也封顶 88%（见 gunModStats 的 hipPct）。
+   * 直接腰射（不开镜、不侧瞄）时，按准心所指目标的距离分三档逐级放大散布：
+   * 近距贴脸能打中，中距开始飘，远距基本打不中人；开镜 / X 侧瞄走各自弹道，不受此影响。 */
+  var HIP_TIERS = [
+    { max: 12,       mul: 1.0, n: '近距', c: '#a8d8a0' },
+    { max: 26,       mul: 2.2, n: '中距', c: '#e0c060' },
+    { max: Infinity, mul: 4.2, n: '远距', c: '#e0805a' }
+  ];
+  function hipAccuracy() {
+    var s = T.stats;
+    if (s && typeof s.hipPct === 'number') return s.hipPct;   // 单一数据源：index.html 的 gunModStats
+    return clamp(Math.round(34 + modStat('hip')), 8, 88);
+  }
+  function hipTierOf(d) {
+    return d <= HIP_TIERS[0].max ? 0 : (d <= HIP_TIERS[1].max ? 1 : 2);
+  }
+  // 精度越高散布越小；再乘上距离档位倍率
+  function hipSpreadMul(tier) {
+    return (1.45 - hipAccuracy() / 100 * 1.05) * HIP_TIERS[tier].mul;
+  }
+  // 用准心方向的探测射线取目标距离；没瞄到东西时退回最近敌人的距离
+  function aimTargetDistance(origin, dir, targets, blockers, maxD) {
+    var hits = new THREE.Raycaster(origin, dir, 0, maxD).intersectObjects(targets.concat(blockers), true);
+    if (hits.length) return hits[0].distance;
+    var best = maxD;
+    for (var i = 0; i < T.enemies.length; i++) {
+      if (T.enemies[i].dead) continue;
+      var d = origin.distanceTo(T.enemies[i].mesh.position);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+  // 每帧刷新一次，供 HUD 显示当前腰射档位（fire() 里会用实际弹道方向重算一次）
+  function updateHipState() {
+    if (!T.camera) return 2;
+    var origin = new THREE.Vector3(); T.camera.getWorldPosition(origin);
+    var dir = new THREE.Vector3(); T.camera.getWorldDirection(dir); dir.normalize();
+    var targets = [];
+    for (var i = 0; i < T.enemies.length; i++) if (!T.enemies[i].dead) targets.push(T.enemies[i].mesh);
+    var blockers = T.obstaclesOn ? obstacleMeshes() : [];
+    if (blockers.length) syncObstacles();
+    T.hipPct = hipAccuracy();
+    T.hipDist = aimTargetDistance(origin, dir, targets, blockers,
+                                  (weaponDef().range || 600) * modMul('range', 150));
+    T.hipTier = hipTierOf(T.hipDist);
+    return T.hipTier;
+  }
+
   // 侧瞄方向 = 屏幕中心 + 抖动；「据枪稳定性」越高，镭射点抖得越小
   function laserAimDir() {
     var d = new THREE.Vector3(); T.camera.getWorldDirection(d); d.normalize();
@@ -1251,11 +1303,23 @@
 
     var pellets = w.pellets || 1;
     var effRange = (w.range || 600) * modMul('range', 150);
+    // 腰射三步：先按准心方向探测目标距离，再决定散布倍率（开镜 / 侧瞄不参与）
+    var hipMul = 1;
+    if (!T.ads && !T.canted) {
+      var hipDist = aimTargetDistance(camOrigin, aimDir, targets, blockers, effRange);
+      T.hipPct = hipAccuracy();
+      T.hipDist = hipDist;
+      T.hipTier = hipTierOf(hipDist);
+      hipMul = hipSpreadMul(T.hipTier);
+    }
+    var baseSpread = w.spread * rec.spread * (1 + T.recoil * 0.35) * (1 - modStat('acc') / 180);
     for (var i = 0; i < pellets; i++) {
-      // 3D 场景敌人在 20~50m，原 2D 散布角在三维下会偏出敌人身宽，按比例收窄
-      var spread = (T.ads ? w.spread * 0.10 : w.spread * 0.25) * rec.spread * (1 + T.recoil * 0.35)
-        * (1 - modStat('acc') / 180) * (1 - (T.canted ? modStat('hold') : modStat('hip')) / 220)
-        * (T.canted ? 0.55 : 1);
+      // 3D 场景敌人在 26~50m，原 2D 散布角在三维下会偏出敌人身宽，按比例收窄。
+      // 开镜最紧；X 侧瞄由据枪稳定性决定；腰射则用「出厂不满的精度 × 距离三档」。
+      var spread;
+      if (T.ads) spread = baseSpread * 0.10;
+      else if (T.canted) spread = baseSpread * 0.25 * (1 - modStat('hold') / 220) * 0.55;
+      else spread = baseSpread * 0.25 * hipMul;
       var dir = aimDir.clone();
       dir.x += (rnd() - 0.5) * spread * 2;
       dir.y += (rnd() - 0.5) * spread * 2;
@@ -1847,6 +1911,8 @@
       ctx.fillStyle = rg; ctx.fillRect(0, 0, VW, VH);
     }
 
+    // 腰射时每帧刷新「近 / 中 / 远」档位，让准心张开幅度与提示跟着目标距离走
+    if (!T.ads && !T.canted) updateHipState();
     // 准心基准：开镜时来自镜筒 3D 投影，后坐力把镜子抬走时整体跟着走；
     // 腰射时固定在屏幕中心（仍是实际弹着点）。
     var rp = T.ads ? reticleScreen() : { x: VW / 2, y: VH / 2, r: 30, offX: 0, offY: 0 };
@@ -1893,12 +1959,18 @@
       }
     }
 
-    // 准星（腰射）：后坐力越大张得越开，直观体现枪口上抬
+    // 准星（腰射）：后坐力 + 腰射精度 + 距离三档一起决定张开幅度，远距一眼看出会飘
     if (!T.ads && !T.canted) {
-      var gap = 8 + T.recoil * 16 + T.kick * 10;
-      rr(cx - gap - 8, cy - 1, 7, 2, '#e8e0c0'); rr(cx + gap + 1, cy - 1, 7, 2, '#e8e0c0');
-      rr(cx - 1, cy - gap - 8, 2, 7, '#e8e0c0'); rr(cx - 1, cy + gap + 1, 2, 7, '#e8e0c0');
+      var ht = HIP_TIERS[T.hipTier] || HIP_TIERS[0];
+      var gap = 8 + T.recoil * 16 + T.kick * 10
+              + (100 - T.hipPct) * 0.12 + T.hipTier * 7;
+      var hc = ht.c;
+      rr(cx - gap - 8, cy - 1, 7, 2, hc); rr(cx + gap + 1, cy - 1, 7, 2, hc);
+      rr(cx - 1, cy - gap - 8, 2, 7, hc); rr(cx - 1, cy + gap + 1, 2, 7, hc);
       rr(cx - 1, cy - 1, 2, 2, '#e0523c');
+      txt('腰射 ' + T.hipPct + '% · ' + ht.n + ' ' + Math.round(T.hipDist) + 'm' +
+          (T.hipTier === 2 ? ' · 易脱靶' : ''),
+          VW / 2, VH / 2 - 44, ht.c, 12, 'center');
     }
     // X 侧瞄：镭射点就是准心，抖动幅度由「据枪稳定性」决定
     if (T.canted) {
@@ -1954,7 +2026,8 @@
     }
     if (T.stats) {
       txt('开镜 ' + modStat('ads') + ' · 稳定 ' + modStat('stab') + ' · 据枪 ' + modStat('hold') +
-          ' · 精度 ' + modStat('acc') + ' · 镭射 ' + (modStat('laser') ? '已装' : '未装'),
+          ' · 精度 ' + modStat('acc') + ' · 腰射 ' + hipAccuracy() + '%' +
+          ' · 镭射 ' + (modStat('laser') ? '已装' : '未装'),
           VW - 20, VH - 104, 'rgba(154,176,138,0.85)', 11, 'right');
     }
     if (T.reloadT > 0) {
@@ -2165,6 +2238,26 @@
       return { dot: +cd.dot(want).toFixed(4), hit: hits.length > 0, dist: +cp.distanceTo(e.mesh.position).toFixed(1), camY: +cp.y.toFixed(2), enemyY: +e.mesh.position.y.toFixed(2) };
     },
     ads: function (v) { T.ads = !!v; },
+    // 腰射三步验证：刷新档位 / 连发测试重置 / 把敌人摆到指定距离
+    hipState: function () {
+      updateHipState();
+      return { pct: T.hipPct, tier: T.hipTier, name: HIP_TIERS[T.hipTier].n,
+               dist: +T.hipDist.toFixed(1),
+               muls: [0, 1, 2].map(function (t) { return +hipSpreadMul(t).toFixed(3); }) };
+    },
+    resetShot: function () { T.fireT = 0; T.recoil = 0; T.kick = 0; T.kickSide = 0; },
+    setAmmo: function (mag, reserve) { T.ammo = mag; if (reserve != null) T.reserve = reserve; },
+    hideHint: function () { T.lockHintT = 0; },
+    setEnemyDist: function (i, d) {
+      var e = T.enemies[i || 0]; if (!e) return false;
+      var cp = new THREE.Vector3(); T.camera.getWorldPosition(cp);
+      var fw = new THREE.Vector3(); T.camera.getWorldDirection(fw); fw.y = 0; fw.normalize();
+      e.mesh.position.set(cp.x + fw.x * d, 0, cp.z + fw.z * d);
+      e.mesh.rotation.y = Math.atan2(cp.x - e.mesh.position.x, -(cp.z - e.mesh.position.z));
+      e.mesh.updateMatrixWorld(true);       // 冻结帧循环时射线仍要打到新位置
+      e.dead = false; e.hp = e.maxHp; e.hitT = 0;
+      return true;
+    },
     // 固定一个后坐姿态，供截图对比枪模型/准心位移
     pose: function (kick, side, flashMs) {
       T.kick = kick == null ? 1 : kick;
@@ -2202,11 +2295,17 @@
         reticleRaw: (function () { var r = reticleScreen(); return [Math.round(r.rawX), Math.round(r.rawY)]; })(),
         rec: (function () { var c = gunRec(); return { k: c.k, rise: c.rise, rec: c.rec, flash: c.flash }; })(),
         ads: T.ads, adsBlend: +T.adsBlend.toFixed(3),
+        hip: { pct: T.hipPct, tier: T.hipTier, name: HIP_TIERS[T.hipTier].n,
+               dist: +T.hipDist.toFixed(1), mul: +hipSpreadMul(T.hipTier).toFixed(3),
+               muls: [0, 1, 2].map(function (t) { return +hipSpreadMul(t).toFixed(3); }),
+               spreadHip: +(weaponDef().spread * 0.25 * gunRec().spread * hipSpreadMul(T.hipTier)).toFixed(5),
+               spreadAds: +(weaponDef().spread * 0.10 * gunRec().spread).toFixed(5) },
         canted: T.canted, cantedT: +T.cantedT.toFixed(3),
         laser: modStat('laser'), laserHit: T.laserHit,
         laserBeam: !!(T.viewGun && T.viewGun.userData.laserBeam && T.viewGun.userData.laserBeam.visible),
         stats: T.stats ? { ads:modStat('ads'), stab:modStat('stab'), hold:modStat('hold'), mob:modStat('mob'),
                            acc:modStat('acc'), dmg:modStat('dmg'), reload:modStat('reload'),
+                           hip:modStat('hip'), hipPct:hipAccuracy(),
                            zoom:T.stats.zoom, riser:T.stats.riser, laser:modStat('laser') } : null,
         modParts: (function () {
           var u = T.viewGun && T.viewGun.userData, m = u && u.modParts;

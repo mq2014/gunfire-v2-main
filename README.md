@@ -12,7 +12,7 @@
 
 一款网页射击对战游戏。前端以 Three.js 渲染 3D 战场，后端用 Cloudflare Pages Functions + D1 数据库提供账号、好友、在线状态与决斗邀请等真实联网能力。
 
-> **在线游玩**：[GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261206mods1) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3) — 打开后点击「游客试玩（免登录）」即可直接开玩。
+> **在线游玩**：[GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261206hip1) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3) — 打开后点击「游客试玩（免登录）」即可直接开玩。
 
 > 作品仍在迭代中，仓库随开发进度同步。
 
@@ -48,6 +48,7 @@
 - **枪箱 · 改枪系统**：大厅「枪箱 · 改枪台」或商城「枪 箱」标签进入；**每把枪 7 个改枪位**（后握把 / 前握把 / 枪管 / 后托 / 倍镜 / 增高架 / 镭射），**43 个通用配件全部枪型通用**，配置写入 `localStorage` 持久化
 - **10 项配件属性**：开镜速度 / 稳定性 / 据枪稳定性 / 机动性 / 换弹速度 / 射击精度 / 伤害 / 射程 / 腰射精度 / 隐蔽性。属性实时作用于 3D 战斗：开镜过渡与倍率、后坐大小与恢复、弹道散布、有效射程、单发伤害、换弹时长、移动速度、敌人察觉距离等；倍镜、增高架、枪托、枪管、握把、镭射都有独立 3D 挂点与模型
 - **X 侧瞄 · 镭射瞄准**：镭射槽装上任意镭射后进 3D 战术行动，按 **X** 切换侧瞄 — 枪身倾斜约 45°、射出可见镭射光束与命中点，**镭射方向即弹道**，屏幕中央显示镭射点；**据枪稳定性**决定侧瞄时镭射点的晃动幅度（越高越稳，移动时抖动放大）。未装镭射按 X 会提示先去枪箱装备；右键开镜或再按 X 恢复常规据枪，换弹 / 检视期间不能切换
+- **腰射三步（出厂不满）**：所有枪出厂腰射精度都不是满值（`hipPct = 34 + 配件加成`，封顶 **88%**，任何配置都到不了 100%）。直接腰射（不开镜、不侧瞄）时按准心所指目标距离分 **近 ≤12m / 中 12–26m / 远 >26m** 三档，散布倍率 1.0 / 2.2 / 4.2 再乘精度系数；**远距直接腰射基本打不中人**，需开镜或用 X 侧瞄。开镜与侧瞄走各自弹道，不受腰射档位影响。HUD 准心随档位张开并显示「腰射 xx% · 近/中/远距 · 易脱靶」，改枪台左列也显示每把枪当前的腰射百分比
 - **后坐力**：开火时枪口明显上抬（枪身向镜头后坐 + 镜头同步抬头），腰射与开镜均生效，随停火快速回落；连续射击准星扩散
 - **敌人 AI**：巡逻追击、侧向移动、间歇射击，受击瞬间停顿；敌人同样受实体碰撞约束
 - **阵亡与退出**：中弹时红屏闪烁并扣血，**生命归零即阵亡** — 战斗冻结、镜头侧倒、释放鼠标，弹出结算画面显示击杀数与存活时间，可用鼠标选「再来一局 / 退出到大厅」，**8 秒后自动返回大厅**；退出时血量复位
@@ -64,7 +65,7 @@
 ## 枪箱 · 改枪系统 / X 侧瞄
 
 - **入口**：大厅「枪箱 · 改枪台（7 改枪位）」或商城顶部的「枪 箱」标签；`state = 'gunsmith'`，ESC 返回来源页（大厅 / 商城）。
-- **数据结构**（均在 `index.html` 内联脚本）：`MOD_SLOTS`（7 槽）、`MOD_ATTRS`（10 项属性）、`MOD_BASE`（每把枪的出厂属性底子）、`MOD_POOL`（43 个通用配件，按槽分组）、`gunMods`（`{ 枪key: { 槽key: 配件索引 } }`），`loadGunMods()` / `saveGunMods()` 读写 `localStorage['gf_gunmods']`，`gunModStats(wk)` 汇总属性、倍镜倍率、增高架高度、镭射标记与配件配色。
+- **数据结构**（均在 `index.html` 内联脚本）：`MOD_SLOTS`（7 槽）、`MOD_ATTRS`（10 项属性）、`MOD_BASE`（每把枪的出厂属性底子）、`MOD_POOL`（43 个通用配件，按槽分组）、`gunMods`（`{ 枪key: { 槽key: 配件索引 } }`），`loadGunMods()` / `saveGunMods()` 读写 `localStorage['gf_gunmods']`，`gunModStats(wk)` 汇总属性、倍镜倍率、增高架高度、镭射标记、配件配色与 `hipPct`（腰射精度百分比，出厂不满、封顶 88%）。
 - **界面**：左列选枪（7 把）、中列 7 个槽位左右箭头切换配件、右列 10 项属性条实时预览，并显示「已装 N/7」「镭射已装 → X 侧瞄可用」等提示。
 - **3D 生效**：`tps3d.js` 的 `refreshMods()` / `modStat()` / `modMul()` 把属性接入开镜、后坐、散布、伤害、射程、换弹、移动速度与敌人察觉；`applyModVisuals()` 把配件映射到 `makeViewModel()` 的 7 个挂点（`rear / fore / barrel / stock / scope / riser / laser`）。
 - **X 侧瞄**：`toggleCanted()` 校验镭射，`laserAimDir()` 按据枪稳定性生成抖动方向，`updateLaser()` 用 `Raycaster` 求真实命中点并更新 3D 光束与光点；`fire()` 在侧瞄时直接以镭射方向作为弹道。`TPS3D._debug` 暴露 `canted / refreshMods / setMod` 便于验证。
@@ -73,7 +74,7 @@
 
 点击下方链接，在登录页点击「游客试玩（免登录）」即可直接游玩：
 
-- [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261206mods1)（随 `main` 分支自动更新，当前为含「枪箱改枪 / X 侧瞄」的最新版）
+- [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261206hip1)（随 `main` 分支自动更新，当前为含「枪箱改枪 / X 侧瞄」的最新版）
 - [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3)（独立部署，需重新发布后才会同步最新改动）
 
 > 链接已带版本号以绕过缓存；若预览面板仍是旧画面，请用新链接在浏览器新标签页打开，或按 `Ctrl + F5`（Mac：`Cmd + Shift + R`）强制刷新。

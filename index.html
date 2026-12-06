@@ -349,6 +349,9 @@ function gunModStats(wk) {
   for (var q = 0; q < MOD_ATTRS.length; q++) {
     var key = MOD_ATTRS[q].k; s[key] = modClamp(s[key], -40, 120);
   }
+  // 腰射精度换算成百分比：出厂底子 34 + 配件加成，封顶 88。
+  // 所有枪出厂都不是满腰射，配件堆到顶也留 12% 余量，永远不会 100%。
+  s.hipPct = modClamp(Math.round(34 + s.hip), 8, 88);
   s.parts = parts; s.weapon = wk;
   return s;
 }
@@ -3412,7 +3415,7 @@ function drawGunsmith() {
   var modCount = 0;
   for (var mc in MOD_POOL) modCount += MOD_POOL[mc].length;
   txt('枪 箱 · 改 枪 台', VW / 2, 34, '#e0a04a', 28, 'center');
-  txt('每把枪 7 个改枪位 · ' + modCount + ' 个通用配件 · 属性实时生效 · 装镭射后进 3D 战术行动按 X 侧瞄', VW / 2, 58, '#9a948a', 13, 'center');
+  txt('每把枪 7 改枪位 · ' + modCount + ' 个通用配件 · 腰射出厂不满(≤88%) · 近/中/远三步散布，远距易脱靶 · 装镭射按 X 侧瞄', VW / 2, 58, '#9a948a', 12, 'center');
 
   // 返回
   var bx = VW - 128, by = 14;
@@ -3431,7 +3434,8 @@ function drawGunsmith() {
       rr(lx, y, lw, lh, on ? '#2a1c10' : '#16100e');
       rr(lx, y, 3, lh, on ? '#e0523c' : '#3a2c24');
       txt(WEAPONS[wk].name, lx + 12, y + 19, on ? '#fff0c0' : '#c8bda8', 16);
-      txt('已装 ' + fitted + '/7 个配件', lx + 12, y + 36, on ? '#e0a04a' : '#6f6a5e', 10);
+      txt('腰射 ' + gunModStats(wk).hipPct + '% · 已装 ' + fitted + '/7',
+          lx + 12, y + 36, on ? '#e0a04a' : '#6f6a5e', 10);
       gsBtns.push({ r: [lx, y, lw, lh], cb: function () { gsGun = wk; } });
     })(guns[i], i);
   }
@@ -3465,10 +3469,15 @@ function drawGunsmith() {
   for (var q = 0; q < MOD_ATTRS.length; q++) {
     var at = MOD_ATTRS[q], v = st[at.k] || 0, yy = ay + 20 + q * 38;
     txt(at.n, ax + 4, yy + 12, '#c8bda8', 12);
-    txt((v > 0 ? '+' : '') + v, ax + aw - 4, yy + 12, v >= 0 ? '#9fd8a0' : '#d0806a', 12, 'right');
+    // 腰射精度单独用百分比显示（出厂不满、封顶 88%），其余属性仍是加减值
+    var vLabel = at.k === 'hip' ? st.hipPct + '%' : ((v > 0 ? '+' : '') + v);
+    txt(vLabel, ax + aw - 4, yy + 12,
+        at.k === 'hip' ? '#e0c060' : (v >= 0 ? '#9fd8a0' : '#d0806a'), 12, 'right');
     rr(ax + 4, yy + 18, aw - 8, 6, '#241c14');
-    var ratio = modClamp((v + 40) / 160, 0.04, 1);
-    rr(ax + 4, yy + 18, (aw - 8) * ratio, 6, v >= 0 ? '#6fae52' : '#c0523c');
+    var ratio = at.k === 'hip' ? modClamp(st.hipPct / 100, 0.04, 1)
+                               : modClamp((v + 40) / 160, 0.04, 1);
+    rr(ax + 4, yy + 18, (aw - 8) * ratio, 6,
+       at.k === 'hip' ? '#c9a23a' : (v >= 0 ? '#6fae52' : '#c0523c'));
   }
   var ly2 = ay + 20 + MOD_ATTRS.length * 38 + 8;
   txt('倍镜 ' + st.zoom + '× · 镜筒抬高 ' + st.riser.toFixed(2), ax + 4, ly2, '#8fd8a0', 12);
@@ -4097,6 +4106,8 @@ var MANUAL_PAGES = [
     '43 个通用配件，每把枪都能装；点左右箭头切换，配置自动保存到本地',
     '10 项属性：开镜速度 / 稳定性 / 据枪稳定性 / 机动性 / 换弹速度 /',
     '精度 / 伤害 / 射程 / 腰射精度 / 隐蔽性（改枪台右侧实时显示属性条）',
+    '腰射精度出厂一律不满、堆满配件也封顶 88%；准心会随目标距离张开并显示「腰射 xx% · 近/中/远距」',
+    '直接腰射按距离分近(≤12m) / 中(12–26m) / 远(>26m) 三步散布，远距基本打不中人，请开镜或用 X 侧瞄',
     '据枪稳定性越高，X 侧瞄时镭射点晃动越小；开镜倍率、后坐、散布、换弹时长实时生效',
     '倍镜改开镜倍率与镜筒大小，增高架抬高镜筒；枪托 / 枪管 / 握把 / 镭射各有独立 3D 模型',
     '镭射槽装上任意镭射后，进 3D 战术行动按 X 侧瞄：枪身倾斜，射出镭射光束与命中点',
