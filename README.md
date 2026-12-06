@@ -58,9 +58,12 @@
 
 ## 在线试玩
 
-- GitHub Pages（随 `main` 分支自动更新）：https://mq2014.github.io/gunfire-v2-main/
-- 应用分享链接：https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK
-- 两者均为纯静态托管，单机战斗完整可玩；账号、好友、决斗等 `/api/*` 能力需部署 Cloudflare Pages Functions + D1。
+点击下方链接即可在浏览器中直接体验（无需登录）：
+
+- [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/)（随 `main` 分支自动更新）
+- [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK)
+
+两者均为纯静态托管，单机战斗完整可玩；账号、好友、决斗等 `/api/*` 能力需部署 Cloudflare Pages Functions + D1。
 
 ## 玩法与系统
 
