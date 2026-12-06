@@ -37,6 +37,9 @@
     gunScale: 1,             // 当前枪模型的基准缩放（开火脉冲在其上叠加）
     ammo: 0, reserve: 180,   // TPS 独立备弹（不影响原战役弹药）
     weapon: 'rifle', viewGun: null, muzzle: null, bodyMesh: null,
+    // 枪箱配件：stats=10 项属性汇总，parts=各槽配件；canted=X 侧瞄（需装镭射）
+    stats: null, parts: {}, canted: false, cantedT: 0, adsBlend: 0,
+    laserBeam: null, laserDot: null, laserHit: null, laserJitter: { x: 0, y: 0 },
     loadout: [], slot: 0,    // 3D 模式可用武器（复用武器栏 bar），当前槽位
     scopeY: 0.19,            // 镜筒中心相对枪组的高度（开镜对齐用）
     weaponTipT: 0, weaponTip: '',
@@ -238,14 +241,82 @@
                rec:{ k:0.34, rise:0.23, back:0.055, side:0.090, rec:135, bloom:0.13, spread:1.50, cam:0.020, flash:1.15, tint:'#ffc86a' } },
     sniper:  { recv:[0.15,0.16,0.88], barrel:[0.065,1.05], mag:[0.10,0.22,0.15,'box'], grip:[0.12,0.24,0.13], stock:'sniper', scope:[0.72,0.115], scale:1.3, scopeY:0.25, wood:true, body:'#5a3b22',
                rec:{ k:1.25, rise:0.78, back:0.210, side:0.020, rec:430, bloom:0.30, spread:0.50, cam:0.070, flash:1.90, tint:'#ffb04a' } },
-    rocket:  { recv:[0.26,0.26,1.10], barrel:null, mag:null, grip:[0.13,0.26,0.14], stock:false, scope:[0.50,0.10], scale:1.2, scopeY:0.22, rocket:[0.16,1.25,1], body:'#4a5236',
-               rec:{ k:1.15, rise:0.56, back:0.230, side:0.045, rec:400, bloom:0.26, spread:1.10, cam:0.060, flash:2.30, tint:'#ff8a30' } },
-    urocket: { recv:[0.30,0.30,1.15], barrel:null, mag:null, grip:[0.14,0.26,0.15], stock:false, scope:[0.52,0.11], scale:1.3, scopeY:0.23, rocket:[0.15,1.30,3], body:'#3c4428',
-               rec:{ k:1.30, rise:0.64, back:0.260, side:0.055, rec:450, bloom:0.30, spread:1.25, cam:0.068, flash:2.60, tint:'#ff7a28' } },
     bounce:  { recv:[0.16,0.16,0.82], barrel:[0.08,0.66], mag:[0.11,0.32,0.15,'box'], grip:[0.12,0.24,0.13], stock:'solid', scope:[0.46,0.085], scale:1.0, scopeY:0.19, coil:true, body:'#284550',
                rec:{ k:0.30, rise:0.22, back:0.050, side:0.035, rec:200, bloom:0.08, spread:0.80, cam:0.018, flash:1.10, tint:'#68e4ee' } }
   };
   function gunRec() { return (GUN_CFG[T.weapon] || GUN_CFG.rifle).rec; }
+
+  /* ---------- 枪箱配件：属性 / X 侧瞄 / 镭射 ---------- */
+  function defaultStats() {
+    return { ads:0, stab:0, hold:0, mob:0, reload:0, acc:0, dmg:0, range:0, hip:0, conceal:0,
+             zoom:1, riser:0, laser:0, canted:0, laserColor:'#ff3b30', color:{}, parts:{} };
+  }
+  function refreshMods() {
+    var f = g('gunModStats');
+    T.stats = f ? f(T.weapon) : defaultStats();
+    T.parts = T.stats.parts || {};
+    if (T.viewGun) applyModVisuals();
+  }
+  function modStat(k) { return (T.stats || defaultStats())[k] || 0; }
+  function modMul(k, base) { return 1 + modStat(k) / base; }
+  // 侧瞄方向 = 屏幕中心 + 抖动；「据枪稳定性」越高，镭射点抖得越小
+  function laserAimDir() {
+    var d = new THREE.Vector3(); T.camera.getWorldDirection(d); d.normalize();
+    var wob = (1 - clamp(modStat('hold') / 100, 0, 0.9)) * (0.0016 + T.moveAmt * 0.0035);
+    wob *= 0.25 + 0.75 * T.cantedT;
+    var t = T.elapsed / 1000;
+    var jx = Math.sin(t * 7.3) * wob, jy = Math.cos(t * 5.1) * wob * 0.8;
+    T.laserJitter.x = jx; T.laserJitter.y = jy;
+    d.x += jx; d.y += jy;
+    return d.normalize();
+  }
+  function toggleCanted() {
+    if (T.reloadT > 0 || T.inspecting > 0 || T.classicInspect > 0) return;
+    if (g('gunModStats')) refreshMods();
+    else { T.stats = defaultStats(); T.parts = {}; }
+    if (!modStat('laser')) {
+      T.weaponTip = '需要先在「枪箱」装备镭射'; T.weaponTipT = 1900;
+      return;
+    }
+    T.canted = !T.canted;
+    if (T.canted) T.ads = false;
+    T.weaponTip = T.canted ? 'X 侧瞄 · 镭射瞄准' : '恢复常规据枪';
+    T.weaponTipT = 1300;
+    if (g('SFX') && g('SFX').pick) g('SFX').pick();
+  }
+  // 每帧把镭射光束从枪侧镭射模块连到真实命中点（敌人 / 掩体 / 地面）
+  function updateLaser() {
+    var ud = T.viewGun && T.viewGun.userData;
+    if (!ud || !ud.laserBeam) return;
+    var on = T.canted && modStat('laser') > 0 && !T.paused && !T.dead;
+    ud.laserBeam.visible = on; ud.laserDot.visible = on;
+    if (ud.modParts && ud.modParts.laser) ud.modParts.laser.visible = modStat('laser') > 0;
+    if (!on) { T.laserHit = null; return; }
+    var dir = laserAimDir();
+    var origin = new THREE.Vector3(); T.camera.getWorldPosition(origin);
+    var reach = (weaponDef().range || 600) * modMul('range', 150);
+    var targets = [];
+    for (var i = 0; i < T.enemies.length; i++) if (!T.enemies[i].dead) targets.push(T.enemies[i].mesh);
+    var blockers = T.obstaclesOn ? obstacleMeshes() : [];
+    if (blockers.length) syncObstacles();
+    var ray = new THREE.Raycaster(origin, dir, 0, reach);
+    var hits = ray.intersectObjects(targets.concat(blockers), true);
+    var end = origin.clone().add(dir.clone().multiplyScalar(reach));
+    if (hits.length) end = hits[0].point;
+    else if (dir.y < -0.001) {
+      var gt = -origin.y / dir.y;
+      if (gt > 0 && gt < reach) end = origin.clone().add(dir.clone().multiplyScalar(gt));
+    }
+    T.laserHit = [ +end.x.toFixed(2), +end.y.toFixed(2), +end.z.toFixed(2) ];
+    T.camera.updateMatrixWorld(true);
+    var local = T.viewGun.worldToLocal(end.clone());
+    var start = ud.laserOrigin.position;
+    var pos = ud.laserBeam.geometry.attributes.position;
+    pos.setXYZ(0, start.x, start.y, start.z);
+    pos.setXYZ(1, local.x, local.y, local.z);
+    pos.needsUpdate = true;
+    ud.laserDot.position.copy(local);
+  }
   function noiseTex(base, seed, kind) {
     var c = document.createElement('canvas'); c.width = c.height = 128;
     var x = c.getContext('2d'); x.fillStyle = base; x.fillRect(0, 0, 128, 128);
@@ -500,25 +571,8 @@
     box(rc[0], rc[1], rc[2], bodyMat, 0, 0, -rc[2] / 2 + 0.1, grp);
     box(rc[0] * 0.72, rc[1] * 0.55, rc[2] * 0.6, dark, 0, rc[1] * 0.32, -rc[2] / 2 + 0.12, grp);
 
-    // 枪管 / 火箭筒
-    if (cfg.rocket) {
-      var rr = cfg.rocket, tubeR = rr[0], tubeLen = rr[1], count = rr[2];
-      var zc = -0.15 - tubeLen / 2;
-      if (count === 1) {
-        cyl(tubeR, tubeR, tubeLen, metal, 0, 0.02, zc, grp, 'z');
-        cyl(tubeR * 1.12, tubeR * 1.12, 0.12, dark, 0, 0.02, zc - tubeLen / 2, grp, 'z');
-        cyl(tubeR * 0.82, tubeR * 0.82, 0.02, dark, 0, 0.02, zc - tubeLen / 2 - 0.07, grp, 'z');
-        muzzleZ = zc - tubeLen / 2 - 0.1;
-      } else {
-        for (var t = 0; t < count; t++) {
-          var tx = (t - (count - 1) / 2) * tubeR * 2.3;
-          cyl(tubeR, tubeR, tubeLen, metal, tx, 0.02, zc, grp, 'z');
-          cyl(tubeR * 1.1, tubeR * 1.1, 0.1, dark, tx, 0.02, zc - tubeLen / 2, grp, 'z');
-        }
-        muzzleZ = zc - tubeLen / 2 - 0.08;
-      }
-      box(0.2, 0.16, 0.3, dark, 0, -0.22, -0.2, grp);
-    } else if (cfg.barrel) {
+    // 枪管（枪口配件的挂点由 makeViewModel 末尾的 modParts 接管）
+    if (cfg.barrel) {
       var br = cfg.barrel, bl = br[1], bz = -rc[2] * 0.6 - bl / 2 + 0.05;
       if (cfg.twin) {
         cyl(br[0], br[0], bl, metal, -0.055, 0.015, bz, grp, 'z');
@@ -570,18 +624,20 @@
       if (cfg.kind === 'pistol') gripMesh.rotation.x = -0.18;
     }
 
-    // 枪托
+    // 枪托（单独收集，装「无托」配件时可整体隐藏）
+    var stockPieces = [];
     if (cfg.stock === 'solid') {
-      box(0.12, 0.14, 0.36, dark, 0, -0.02, 0.34, grp);
-      box(0.16, 0.22, 0.08, dark, 0, -0.08, 0.52, grp);
+      stockPieces.push(box(0.12, 0.14, 0.36, dark, 0, -0.02, 0.34, grp));
+      stockPieces.push(box(0.16, 0.22, 0.08, dark, 0, -0.08, 0.52, grp));
     } else if (cfg.stock === 'fold') {
-      box(0.04, 0.12, 0.30, metal, 0.02, 0.02, 0.30, grp);
-      box(0.04, 0.12, 0.30, metal, -0.02, 0.02, 0.30, grp);
-      box(0.12, 0.14, 0.05, dark, 0, 0.02, 0.46, grp);
+      stockPieces.push(box(0.04, 0.12, 0.30, metal, 0.02, 0.02, 0.30, grp));
+      stockPieces.push(box(0.04, 0.12, 0.30, metal, -0.02, 0.02, 0.30, grp));
+      stockPieces.push(box(0.12, 0.14, 0.05, dark, 0, 0.02, 0.46, grp));
     } else if (cfg.stock === 'sniper') {
-      box(0.14, 0.20, 0.52, wood, 0, -0.06, 0.40, grp);
-      box(0.16, 0.26, 0.08, dark, 0, -0.10, 0.66, grp);
+      stockPieces.push(box(0.14, 0.20, 0.52, wood, 0, -0.06, 0.40, grp));
+      stockPieces.push(box(0.16, 0.26, 0.08, dark, 0, -0.10, 0.66, grp));
     }
+    grp.userData.stockPieces = stockPieces;
 
     // ===== 瞄准镜（架在枪管上方，金属部分完整保留，仅镜片透明）=====
     var scope = new THREE.Group();
@@ -641,6 +697,52 @@
     flash.visible = false;
     grp.add(flash);
     grp.userData.flash = flash;
+
+    // ===== 枪箱配件挂点：7 个改枪位都有对应 3D 部件 =====
+    var mp = {};
+    var modMat = function (c) { return mat(c || '#2c3138', 0.7, 0.25); };
+    grp.userData.muzzleBaseZ = muzzleZ;
+    // 后握把
+    mp.rear = box(0.115, 0.20, 0.115, modMat('#2a2f26'), 0, -0.19, 0.06, grp);
+    // 前握把（垂直 / 斜角 / 两脚架由旋转与支脚区分）
+    var fore = new THREE.Group(); fore.position.set(0, -0.10, muzzleZ * 0.55); grp.add(fore);
+    box(0.09, 0.22, 0.09, modMat('#242a24'), 0, -0.10, 0, fore);
+    var foreLegL = box(0.025, 0.24, 0.025, modMat('#23272a'), -0.10, -0.20, 0, fore);
+    var foreLegR = box(0.025, 0.24, 0.025, modMat('#23272a'), 0.10, -0.20, 0, fore);
+    fore.userData.legs = [foreLegL, foreLegR];
+    mp.fore = fore;
+    // 枪管配件（短 / 长 / 消音 / 消焰 / 重型）
+    mp.barrel = cyl(0.075, 0.075, 0.22, modMat('#2e3236'), 0, 0.015, muzzleZ - 0.10, grp, 'z');
+    // 后托加长块
+    mp.stock = box(0.14, 0.16, 0.16, modMat('#242a24'), 0, -0.05, 0.60, grp);
+    // 增高架（镜座）
+    mp.riser = box(0.075, 0.07, 0.18, modMat('#3a4148'), 0, T.scopeY - 0.05, -0.52, grp);
+    // 镭射模块（挂在枪管右侧）+ 发光镜片
+    var laserGrp = new THREE.Group(); laserGrp.position.set(0.13, 0.01, muzzleZ * 0.62); grp.add(laserGrp);
+    box(0.10, 0.09, 0.16, modMat('#1e2226'), 0, 0, 0, laserGrp);
+    var lens = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 8),
+                              new THREE.MeshBasicMaterial({ color: '#ff3b30' }));
+    lens.position.set(0, 0, -0.085); laserGrp.add(lens);
+    mp.laser = laserGrp; mp.laserLens = lens;
+    var laserOrigin = new THREE.Object3D();
+    laserOrigin.position.set(0.13, 0.01, muzzleZ * 0.62 - 0.09); grp.add(laserOrigin);
+    grp.userData.laserOrigin = laserOrigin;
+    // 镭射光束：两点线段，终点每帧投影到真实命中点；命中点小球
+    var beamGeo = new THREE.BufferGeometry();
+    beamGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    var beam = new THREE.Line(beamGeo, new THREE.LineBasicMaterial({
+      color: '#ff3b30', transparent: true, opacity: 0.88, depthTest: false
+    }));
+    beam.frustumCulled = false; beam.visible = false; grp.add(beam);
+    var dot = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 8),
+                             new THREE.MeshBasicMaterial({ color: '#ff3b30', depthTest: false }));
+    dot.visible = false; grp.add(dot);
+    grp.userData.laserBeam = beam; grp.userData.laserDot = dot;
+    mp.scope = scope;                 // 倍镜配件改变镜筒长度 / 粗细
+    grp.userData.modParts = mp;
+    // 默认全部隐藏，由 applyModVisuals 按已装配件打开
+    mp.rear.visible = mp.fore.visible = mp.barrel.visible = false;
+    mp.stock.visible = mp.riser.visible = mp.laser.visible = false;
 
     grp.userData.handR = handR; grp.userData.handL = handL;
     return grp;
@@ -742,6 +844,7 @@
     clearBlood();
     clearPickups();
     T.ammo = weaponDef().mag; T.reserve = 180;
+    T.canted = false; T.cantedT = 0; T.adsBlend = 0; T.laserHit = null;
     killAllEnemies();
     for (var i = 0; i < 4; i++) spawnEnemy();
     T.active = true;
@@ -759,6 +862,7 @@
     T.blurred = false;
     T.dead = false; T.deadT = 0; T.deathBtns = []; T.hurtFlash = 0;
     T.lean = 0; T.leanTarget = 0;
+    T.canted = false; T.cantedT = 0; T.adsBlend = 0; T.laserHit = null;
     T.lastMX = null; T.lastMY = null;
     T.canvas.style.display = '';
     if (T.bodyMesh) T.bodyMesh.visible = false;
@@ -782,6 +886,7 @@
       if (e.code === 'KeyV' && T.inspecting <= 0 && T.classicInspect <= 0) T.inspecting = 1600;
       if (e.code === 'KeyJ' && T.inspecting <= 0 && T.classicInspect <= 0) startClassicInspect();
       if (e.code === 'KeyT') toggleView();
+      if (e.code === 'KeyX' && !e.repeat) toggleCanted();   // 装镭射后：倾斜据枪 / 镭射瞄准
       // Q 左探头 / E 右探头：按一下偏过去并保持，再按同一键回正，按另一键换边
       if (e.code === 'KeyQ' && !e.repeat) T.leanTarget = T.leanTarget === -1 ? 0 : -1;
       if (e.code === 'KeyE' && !e.repeat) T.leanTarget = T.leanTarget === 1 ? 0 : 1;
@@ -790,8 +895,8 @@
         T.player.vy = 6.4; T.player.onGround = false;
         if (g('SFX') && g('SFX').jump) g('SFX').jump();
       }
-      // 数字键 1-9 选择对应枪械（3D 模式可选全部枪）
-      var dm = /^Digit([1-9])$/.exec(e.code);
+      // 数字键 1-7 选择对应枪械（火箭炮移除后，3D 模式共 7 把枪）
+      var dm = /^Digit([1-7])$/.exec(e.code);
       if (dm) selectWeapon(parseInt(dm[1], 10) - 1);
       if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
     });
@@ -804,7 +909,7 @@
       if (!T.active || T.paused || T.dead) return;
       // 点在画面内才响应（暂停菜单区域由 index.html 的 cv 处理）
       e.preventDefault();
-      if (e.button === 2) { T.ads = true; }
+      if (e.button === 2) { T.ads = true; T.canted = false; }
       else if (e.button === 0) { T.mouseDown = true; fire(); }
     });
     window.addEventListener('mouseup', function (e) {
@@ -933,8 +1038,8 @@
     return (W && W[T.weapon]) || { mag: 30, rate: 130, dmg: 18, pellets: 1, spread: 0.05, range: 600, auto: true, reload: 1500 };
   }
   // 3D 战术行动：可选全部枪械（不受武器栏 bar 限制，新玩家也能换枪）
-  // 顺序固定：手枪 / 冲锋枪 / 突击步枪 / 霰弹枪 / 机枪 / 狙击枪 / 火箭炮 / 超级火箭炮 / 反弹枪
-  var ALL_GUNS = ['pistol', 'smg', 'rifle', 'shotgun', 'mg', 'sniper', 'rocket', 'urocket', 'bounce'];
+  // 顺序固定：手枪 / 冲锋枪 / 突击步枪 / 霰弹枪 / 机枪 / 狙击枪 / 反弹枪（火箭炮已移除）
+  var ALL_GUNS = ['pistol', 'smg', 'rifle', 'shotgun', 'mg', 'sniper', 'bounce'];
   function buildLoadout(preferred) {
     var W = g('WEAPONS') || {}, out = [];
     for (var i = 0; i < ALL_GUNS.length; i++) {
@@ -953,6 +1058,7 @@
     T.ammo = weaponDef().mag; T.reserve = 180;   // 切枪重置弹匣与备弹
     T.reloadT = 0; T.reloadTotal = 0; T.fireT = 0; T.ads = false; T.recoil = 0;
     T.weaponTip = weaponDef().name + ' 已装备'; T.weaponTipT = 1300;
+    T.canted = false; T.cantedT = 0;   // 新枪不一定装了镭射
     updateGunModel();
     if (g('SFX') && g('SFX').pick) g('SFX').pick();
   }
@@ -968,7 +1074,7 @@
     if (T.reloadT > 0 || T.inspecting > 0 || T.classicInspect > 0 || T.paused) return;
     var w = weaponDef();
     if (magCount() >= w.mag || reserveCount() <= 0) return;
-    T.reloadT = w.reload || 1500;
+    T.reloadT = (w.reload || 1500) / (1 + Math.max(-0.5, modStat('reload') / 140));
     T.reloadTotal = T.reloadT;      // 动画进度按这个总时长归一化
     T.ads = false;                  // 换弹时收镜，避免侧翻后准心跟着镜筒乱跑
     if (g('SFX') && g('SFX').reload) g('SFX').reload();
@@ -1028,6 +1134,71 @@
     return false;
   }
 
+  function applyModVisuals() {
+    var ud = T.viewGun && T.viewGun.userData;
+    if (!ud || !ud.modParts) return;
+    var mp = ud.modParts, P = T.parts || {}, S = T.stats || defaultStats();
+    var part = function (k) { return P[k] || { m: 0, a: {} }; };
+    // 后握把：型号决定高矮 / 倾角 / 颜色
+    var rear = part('rear');
+    mp.rear.visible = !!rear.m;
+    if (rear.m) {
+      mp.rear.scale.set(1 + rear.m * 0.03, 0.8 + rear.m * 0.10, 1);
+      mp.rear.rotation.x = -0.10 - (rear.m % 2) * 0.12;
+      if (rear.c) mp.rear.material.color.set(rear.c);
+    }
+    // 前握把：垂直 / 斜角 / 折叠 / 两脚架 / 战术
+    var fore = part('fore');
+    mp.fore.visible = !!fore.m;
+    if (fore.m) {
+      var legs = mp.fore.userData.legs;
+      legs[0].visible = legs[1].visible = (fore.m === 4);
+      mp.fore.rotation.z = fore.m === 2 ? 0.32 : fore.m === 3 ? 0.15 : 0;
+      mp.fore.rotation.x = fore.m === 2 ? -0.25 : 0;
+      mp.fore.scale.set(1, fore.m === 4 ? 1.2 : fore.m === 3 ? 0.7 : 1, 1);
+    }
+    // 枪管：长度 / 粗细 / 颜色不同，枪口与火焰跟着前移
+    var bar = part('barrel');
+    mp.barrel.visible = !!bar.m;
+    if (bar.m) {
+      var len = [0, 0.12, 0.38, 0.30, 0.16, 0.34][bar.m];
+      var rad = [0, 0.085, 0.055, 0.105, 0.095, 0.095][bar.m];
+      mp.barrel.scale.set(rad / 0.075, len / 0.22, rad / 0.075);
+      mp.barrel.position.z = ud.muzzleBaseZ - 0.02 - len / 2;
+      if (bar.c) mp.barrel.material.color.set(bar.c);
+      if (ud.muzzle) ud.muzzle.position.z = ud.muzzleBaseZ - len - 0.02;
+      if (ud.flash) ud.flash.position.z = ud.muzzleBaseZ - len - 0.15;
+    } else {
+      if (ud.muzzle) ud.muzzle.position.z = ud.muzzleBaseZ - 0.02;
+      if (ud.flash) ud.flash.position.z = ud.muzzleBaseZ - 0.15;
+    }
+    // 后托：m=5 为无托，隐藏原枪托
+    var stk = part('stock');
+    if (ud.stockPieces) for (var si = 0; si < ud.stockPieces.length; si++) ud.stockPieces[si].visible = stk.m !== 5;
+    mp.stock.visible = !!stk.m && stk.m !== 5;
+    if (mp.stock.visible) {
+      mp.stock.scale.set(1, 0.7 + stk.m * 0.12, 0.6 + stk.m * 0.18);
+      mp.stock.position.z = 0.52 + stk.m * 0.03;
+    }
+    // 倍镜：zoom 越大镜筒越长越粗；增高架抬高镜筒
+    var zm = S.zoom || 1;
+    var zoomS = Math.min(zm, 8);
+    mp.scope.scale.set(1 + (zoomS - 1) * 0.022, 1 + (zoomS - 1) * 0.022, 1 + (zoomS - 1) * 0.05);
+    mp.scope.position.y = T.scopeY + (S.riser || 0);
+    var rs = part('riser');
+    mp.riser.visible = !!rs.m;
+    if (rs.m) {
+      mp.riser.scale.set(1, 0.7 + (S.riser || 0) * 6, 1 + rs.m * 0.08);
+      mp.riser.position.y = T.scopeY - 0.05 + (S.riser || 0) * 0.5;
+    }
+    // 镭射：装了才显示模块，光束 / 光点跟随配件颜色
+    var ls = part('laser');
+    mp.laser.visible = !!ls.m;
+    if (ls.m && ls.c) mp.laserLens.material.color.set(ls.c);
+    ud.laserBeam.material.color.set(S.laserColor || '#ff3b30');
+    ud.laserDot.material.color.set(S.laserColor || '#ff3b30');
+  }
+
   function updateGunModel() {
     // 切枪：按武器配置调整镜筒高度与比例，重建视图模型（枪型完全不同）
     var wk = T.weapon || 'rifle';
@@ -1041,6 +1212,7 @@
     T.viewGun.scale.setScalar(cfg.scale);
     // 切枪后立刻清掉上一把枪残留的后坐，避免新枪带着旧枪的上抬姿态
     T.kick = 0; T.kickSide = 0; T.flashT = 0; T.recoil = 0;
+    refreshMods();                 // 每把枪读自己的 7 个改枪位并刷新 3D 外观
   }
 
   /* ---------- 开火 ---------- */
@@ -1060,7 +1232,8 @@
     var camOrigin = new THREE.Vector3(), aimDir = new THREE.Vector3();
     T.camera.getWorldPosition(camOrigin);
     T.camera.getWorldDirection(aimDir); aimDir.normalize();
-    if (T.ads) {
+    if (T.canted) aimDir.copy(laserAimDir());   // X 侧瞄：镭射方向就是弹道
+    else if (T.ads) {
       var rp = reticleScreen();
       var tanH = Math.tan(T.camera.fov * Math.PI / 360);
       var ox = ((rp.x - VW / 2) / (VW / 2)) * tanH * (T.camera.aspect || VW / VH);
@@ -1077,17 +1250,20 @@
     if (blockers.length) syncObstacles();
 
     var pellets = w.pellets || 1;
+    var effRange = (w.range || 600) * modMul('range', 150);
     for (var i = 0; i < pellets; i++) {
       // 3D 场景敌人在 20~50m，原 2D 散布角在三维下会偏出敌人身宽，按比例收窄
-      var spread = (T.ads ? w.spread * 0.10 : w.spread * 0.25) * rec.spread * (1 + T.recoil * 0.35);
+      var spread = (T.ads ? w.spread * 0.10 : w.spread * 0.25) * rec.spread * (1 + T.recoil * 0.35)
+        * (1 - modStat('acc') / 180) * (1 - (T.canted ? modStat('hold') : modStat('hip')) / 220)
+        * (T.canted ? 0.55 : 1);
       var dir = aimDir.clone();
       dir.x += (rnd() - 0.5) * spread * 2;
       dir.y += (rnd() - 0.5) * spread * 2;
       dir.normalize();
 
-      var ray = new THREE.Raycaster(camOrigin, dir, 0, w.range || 600);
+      var ray = new THREE.Raycaster(camOrigin, dir, 0, effRange);
       var hits = ray.intersectObjects(targets.concat(blockers), true);
-      var end = camOrigin.clone().add(dir.clone().multiplyScalar(w.range || 600));
+      var end = camOrigin.clone().add(dir.clone().multiplyScalar(effRange));
       if (hits.length) {
         end = hits[0].point;
         var hitObj = hits[0].object;
@@ -1095,7 +1271,7 @@
         if (!isCover) {
           for (var k = 0; k < T.enemies.length; k++) {
             if (isChildOf(hitObj, T.enemies[k].mesh)) {
-              damageEnemy(T.enemies[k], w.dmg, hitObj, hits[0].point);
+              damageEnemy(T.enemies[k], w.dmg * modMul('dmg', 150), hitObj, hits[0].point);
               break;
             }
           }
@@ -1106,8 +1282,8 @@
 
     setMag(magCount() - 1);
     T.fireT = w.rate || 130;
-    // 每把枪的后坐力参数完全不同：手枪轻快、霰弹/狙击/火箭炮沉重且回正慢、机枪连射越打越飘
-    var adsMul = T.ads ? 0.82 : 1;
+    // 每把枪的后坐力参数完全不同：手枪轻快、霰弹/狙击沉重且回正慢、机枪连射越打越飘
+    var adsMul = (T.ads ? 0.82 : 1) * (1 - modStat('stab') / 180) * (T.canted ? 0.86 : 1);
     T.recoil = Math.min(1, T.recoil + rec.bloom * adsMul);
     T.kick = Math.min(1.45, T.kick + rec.k * adsMul);
     T.kickSide = clamp(T.kickSide + (rnd() - 0.5) * 2 * rec.side * adsMul, -0.38, 0.38);
@@ -1116,7 +1292,7 @@
     if (S) {
       if (T.weapon === 'mg' && S.mg) S.mg();
       else if (T.weapon === 'shotgun' && S.sg) S.sg();
-      else if (T.weapon === 'rocket' || T.weapon === 'urocket' || T.weapon === 'sniper') { if (S.rl) S.rl(); }
+      else if (T.weapon === 'sniper') { if (S.rl) S.rl(); }
       else if (S.shot) S.shot();
     }
   }
@@ -1233,7 +1409,8 @@
     }
 
     // 移动
-    var speed = T.keys['ShiftLeft'] || T.keys['ShiftRight'] ? 11 : 6.5;
+    var speed = (T.keys['ShiftLeft'] || T.keys['ShiftRight'] ? 11 : 6.5)
+      * modMul('mob', 160) * (1 - T.cantedT * 0.12);
     var fwd = new THREE.Vector3(Math.sin(T.player.yaw), 0, -Math.cos(T.player.yaw));
     var right = new THREE.Vector3(Math.cos(T.player.yaw), 0, Math.sin(T.player.yaw));
     var mv = new THREE.Vector3();
@@ -1261,11 +1438,12 @@
     // 受伤红屏衰减 + 探头平滑过渡
     if (T.hurtFlash > 0) T.hurtFlash = Math.max(0, T.hurtFlash - dt);
     T.lean += (T.leanTarget - T.lean) * Math.min(1, dt / 105);
+    T.cantedT = clamp(T.cantedT + (T.canted ? dt / 170 : -dt / 170), 0, 1);
     // 场地跟随 + 掩体回收
     updateArena();
     // 后坐力恢复：回正速度按当前枪型，重枪抬得高也落下得慢
     var recU = gunRec();
-    T.recoil = Math.max(0, T.recoil - dt / (recU.rec * 2.4));
+    T.recoil = Math.max(0, T.recoil - dt / (recU.rec * 2.4 / modMul('stab', 160)));
     T.kick = Math.max(0, T.kick - dt / recU.rec);
     T.kickSide *= Math.max(0, 1 - dt / (recU.rec * 0.9));
     if (T.flashT > 0) T.flashT = Math.max(0, T.flashT - dt);
@@ -1283,10 +1461,10 @@
       // 第一人称：镜头就在眼睛处，探头时轻微横移
       T.camera.position.copy(eye).add(right.clone().multiplyScalar(leanOff * 0.55));
     } else {
-      var dist = T.ads ? 2.0 : 4.2;
-      var shoulder = (T.ads ? 0.55 : 1.15) + leanOff;   // 越肩：镜头偏右，探头时侧移
+      var dist = 4.2 + (2.0 - 4.2) * T.adsBlend;
+      var shoulder = (1.15 + (0.55 - 1.15) * T.adsBlend) + leanOff;   // 越肩：镜头偏右，探头时侧移
       var camPos = eye.clone().sub(dir.clone().multiplyScalar(dist)).add(right.clone().multiplyScalar(shoulder));
-      camPos.y += (T.ads ? 0.18 : 0.58) - Math.abs(leanOff) * 0.10;
+      camPos.y += (0.58 + (0.18 - 0.58) * T.adsBlend) - Math.abs(leanOff) * 0.10;
       // 相机也不能穿进实体掩体：细分试探求出可用「距离系数」，再对系数做时间平滑。
       // 原来只有 6 段且直接 copy 命中点，旋转经过掩体时命中段一跳，相机就瞬移一大截 ——
       // 这是旋转时画面「抽搐」的另一个来源；现在距离只能连续变化。
@@ -1308,11 +1486,12 @@
     // 不用 lookAt，俯仰越过 ±90° 也不会出现奇异/卡死，画面可随鼠标 360° 连续旋转。
     T.camera.rotation.set(T.player.pitch, -T.player.yaw - (T.firstPerson ? 0 : 0.025), 0, 'YXZ');
     T.camera.rotateZ(-T.lean * 0.13);        // 探头时画面侧倾
+    T.camera.rotateZ(-0.055 * T.cantedT);    // X 侧瞄：画面跟着枪轻微倾斜
 
     // 玩家身体 + 行走动画：腿部交替、手臂反向摆动、身体起伏与轻侧倾
     if (T.bodyMesh) {
       // 相机贴到地面附近时隐藏身体，避免看到腿部/身体内部穿模
-      T.bodyMesh.visible = !T.ads && !T.firstPerson && !T.dead && T.camera.position.y > 0.95;
+      T.bodyMesh.visible = T.adsBlend < 0.6 && !T.firstPerson && !T.dead && T.camera.position.y > 0.95;
       if (T.bodyMesh.visible) {
         var amp = T.moveAmt * (T.player.onGround ? 1 : 0.3);
         var sw = Math.sin(T.walkPhase) * 0.62 * amp;
@@ -1336,11 +1515,16 @@
     }
     // 后坐力抬头：镜头与枪口同步上抬（开镜/腰射都生效），幅度按枪型
     var recC = gunRec();
-    T.camera.rotateX(T.kick * recC.cam + T.recoil * 0.006);
+    T.camera.rotateX((T.kick * recC.cam + T.recoil * 0.006) * (1 - modStat('stab') / 200));
     T.camera.rotateY(T.kickSide * 0.16);   // 水平随机偏转也带一点镜头甩动
 
-    var targetFov = T.ads ? 46 : 72;
-    T.camera.fov += (targetFov - T.camera.fov) * Math.min(1, dt / 90);
+    // 开镜速度属性决定过渡快慢；倍镜倍率决定 ADS 视角；侧瞄略微收窄视野
+    var adsK = Math.min(1, dt / (90 / modMul('ads', 100)));
+    T.adsBlend += ((T.ads ? 1 : 0) - T.adsBlend) * adsK;
+    var zoom = Math.max(1, (T.stats && T.stats.zoom) || 1);
+    var adsFov = clamp(46 - (zoom - 1) * 3.2, 22, 46);
+    var targetFov = 72 + (adsFov - 72) * T.adsBlend + (66 - 72) * T.cantedT;
+    T.camera.fov += (targetFov - T.camera.fov) * adsK;
     T.camera.updateProjectionMatrix();
 
     // 视图模型位置基准：第一人称持枪更居中靠下；越肩在右下
@@ -1405,6 +1589,10 @@
     gx += Math.sin(T.walkPhase) * 0.014 * T.moveAmt + T.lean * 0.045;
     gy += Math.abs(Math.sin(T.walkPhase)) * 0.011 * T.moveAmt;
     rz += -T.lean * 0.09;
+    // X 侧瞄：整枪斜过来，让机匣侧面的镭射模块对准视线
+    rz += -0.55 * T.cantedT;
+    gx += 0.06 * T.cantedT;
+    gy -= 0.02 * T.cantedT;
     T.viewGun.rotation.set(rx, ry, rz);
     T.viewGun.position.lerp(new THREE.Vector3(gx, gy, gz),
                             Math.min(1, dt / (T.kick > 0.02 ? 28 : 70)));
@@ -1451,6 +1639,7 @@
     T.keyLight.position.set(T.player.x - 40, 90, T.player.z + 60);
     T.keyLight.target.position.set(T.player.x, 0, T.player.z);
     T.keyLight.target.updateMatrixWorld();
+    updateLaser();                    // 镭射光束终点跟随真实命中点
 
     updateEnemies(dt);
     updatePickups(dt);      // 击杀掉落的弹药包：浮动、靠近拾取、超时回收
@@ -1514,7 +1703,8 @@
       // 追击 / 侧移（受击瞬间停顿，让反馈更清晰）
       var move = 0;
       if (flash <= 0) {
-        if (dist > 13) move = 1;
+        var notice = clamp(13 * (1 - modStat('conceal') / 160), 6, 20);   // 隐蔽性高 → 敌人更晚察觉
+        if (dist > notice) move = 1;
         else if (dist < 7) move = -0.6;
       }
       var vx = Math.sin(ang) * move * 3.4 * dt / 1000 + Math.cos(ang) * e.strafe * 1.4 * dt / 1000;
@@ -1704,11 +1894,21 @@
     }
 
     // 准星（腰射）：后坐力越大张得越开，直观体现枪口上抬
-    if (!T.ads) {
+    if (!T.ads && !T.canted) {
       var gap = 8 + T.recoil * 16 + T.kick * 10;
       rr(cx - gap - 8, cy - 1, 7, 2, '#e8e0c0'); rr(cx + gap + 1, cy - 1, 7, 2, '#e8e0c0');
       rr(cx - 1, cy - gap - 8, 2, 7, '#e8e0c0'); rr(cx - 1, cy + gap + 1, 2, 7, '#e8e0c0');
       rr(cx - 1, cy - 1, 2, 2, '#e0523c');
+    }
+    // X 侧瞄：镭射点就是准心，抖动幅度由「据枪稳定性」决定
+    if (T.canted) {
+      var lxp = cx + T.laserJitter.x * 620, lyp = cy - T.laserJitter.y * 620;
+      var lc = (T.stats && T.stats.laserColor) || '#52ff6a';
+      ctx.globalAlpha = 0.9; ctx.strokeStyle = lc; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(lxp, lyp, 7, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = lc; ctx.beginPath(); ctx.arc(lxp, lyp, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+      txt('X 侧瞄 · 镭射瞄准' + (modStat('canted') ? ' · 45° 倾斜座' : ''), VW / 2, VH / 2 - 44, '#9fe8a0', 14, 'center');
     }
     // 命中标记：普通命中红色 X，击杀放大成金色 X + 击杀提示（跟着准心走）
     if (T.hitMark > 0) {
@@ -1752,6 +1952,11 @@
       rr(VW - 20 - blw, VH - 86, blw, 20, 'rgba(160,110,40,0.78)');
       txt(barLabel, VW - 28, VH - 72, '#fff0c0', 12, 'right');
     }
+    if (T.stats) {
+      txt('开镜 ' + modStat('ads') + ' · 稳定 ' + modStat('stab') + ' · 据枪 ' + modStat('hold') +
+          ' · 精度 ' + modStat('acc') + ' · 镭射 ' + (modStat('laser') ? '已装' : '未装'),
+          VW - 20, VH - 104, 'rgba(154,176,138,0.85)', 11, 'right');
+    }
     if (T.reloadT > 0) {
       var rprog = T.reloadTotal > 0 ? clamp(1 - T.reloadT / T.reloadTotal, 0, 1) : 0;
       var rbw = 180, rbx = VW / 2 - rbw / 2, rby = VH / 2 + 82;
@@ -1777,7 +1982,7 @@
 
     if (!T.paused) {
       var hint = T.pointerLocked
-        ? 'WASD 无限制移动 · Shift 疾跑 · 空格跳跃 · Q/E 左右探头 · T 视角 · 鼠标 360° 无死角旋转 · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · ESC 暂停'
+        ? 'WASD 无限制移动 · Shift 疾跑 · 空格跳跃 · Q/E 探头 · T 视角 · 鼠标 360° · 右键开镜 · 左键开火 · R 换弹 · V/J 检视 · X 侧瞄 · ESC 暂停'
         : (T.lockBlocked
           ? '鼠标顶住画面边缘可 360° 持续旋转 · 按 ESC 暂停并显示鼠标 · 左键开火 · 右键开镜'
           : '鼠标顶住画面边缘可 360° 持续旋转 · 点击画面重试锁定 · 按 ESC 暂停并显示鼠标 · 左键开火 · 右键开镜');
@@ -1880,6 +2085,7 @@
     handlePauseClick: handlePauseClick,
     handleDeathClick: handleDeathClick,
     toggleView: toggleView,
+    toggleCanted: toggleCanted,
     selectWeapon: selectWeapon,
     cycleWeapon: cycleWeapon,
     get isReady() { return T.ready; },
@@ -1895,6 +2101,16 @@
     look: function (dx, dy) { T.player.yaw += dx * 0.0026; T.player.pitch -= dy * 0.0022; },
     fire: fire,
     reload: startReload,
+    canted: toggleCanted,
+    refreshMods: refreshMods,
+    setMod: function (wk, slot, idx) {
+      var M = g('gunMods'); if (!M) return false;
+      if (!M[wk]) M[wk] = {};
+      M[wk][slot] = idx;
+      var save = g('saveGunMods'); if (save) save();
+      if (wk === T.weapon) refreshMods();
+      return true;
+    },
     classicInspect: startClassicInspect,
     toggleView: toggleView,
     selectWeapon: selectWeapon,
@@ -1985,7 +2201,19 @@
         reticle: (function () { var r = reticleScreen(); return [Math.round(r.x), Math.round(r.y), Math.round(r.r)]; })(),
         reticleRaw: (function () { var r = reticleScreen(); return [Math.round(r.rawX), Math.round(r.rawY)]; })(),
         rec: (function () { var c = gunRec(); return { k: c.k, rise: c.rise, rec: c.rec, flash: c.flash }; })(),
-        ads: T.ads,
+        ads: T.ads, adsBlend: +T.adsBlend.toFixed(3),
+        canted: T.canted, cantedT: +T.cantedT.toFixed(3),
+        laser: modStat('laser'), laserHit: T.laserHit,
+        laserBeam: !!(T.viewGun && T.viewGun.userData.laserBeam && T.viewGun.userData.laserBeam.visible),
+        stats: T.stats ? { ads:modStat('ads'), stab:modStat('stab'), hold:modStat('hold'), mob:modStat('mob'),
+                           acc:modStat('acc'), dmg:modStat('dmg'), reload:modStat('reload'),
+                           zoom:T.stats.zoom, riser:T.stats.riser, laser:modStat('laser') } : null,
+        modParts: (function () {
+          var u = T.viewGun && T.viewGun.userData, m = u && u.modParts;
+          return m ? { rear:m.rear.visible, fore:m.fore.visible, barrel:m.barrel.visible,
+                       stock:m.stock.visible, riser:m.riser.visible, laser:m.laser.visible,
+                       scopeZ:+m.scope.scale.z.toFixed(3), scopeY:+m.scope.position.y.toFixed(3) } : null;
+        })(),
         gunRotX: T.viewGun ? +T.viewGun.rotation.x.toFixed(3) : 0,
         gunRotY: T.viewGun ? +T.viewGun.rotation.y.toFixed(3) : 0,
         gunRotZ: T.viewGun ? +T.viewGun.rotation.z.toFixed(3) : 0,
