@@ -12,7 +12,7 @@
 
 一款网页射击对战游戏。前端以 Three.js 渲染 3D 战场，后端用 Cloudflare Pages Functions + D1 数据库提供账号、好友、在线状态与决斗邀请等真实联网能力。
 
-> **在线游玩**：[GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261206hip1) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3) — 打开后点击「游客试玩（免登录）」即可直接开玩。
+> **在线游玩**：[枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/) · [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261206hip1) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3) — 打开后点击「游客试玩（免登录）」即可直接开玩。
 
 > 作品仍在迭代中，仓库随开发进度同步。
 
@@ -74,12 +74,13 @@
 
 点击下方链接，在登录页点击「游客试玩（免登录）」即可直接游玩：
 
+- [枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/)（Cloudflare Pages 当前部署的 3D 版本，已替代原 2D 站点）
 - [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261206hip1)（随 `main` 分支自动更新，当前为含「枪箱改枪 / X 侧瞄」的最新版）
 - [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3)（独立部署，需重新发布后才会同步最新改动）
 
 > 链接已带版本号以绕过缓存；若预览面板仍是旧画面，请用新链接在浏览器新标签页打开，或按 `Ctrl + F5`（Mac：`Cmd + Shift + R`）强制刷新。
 
-两者均为纯静态托管，单机战斗完整可玩；账号、好友、决斗等 `/api/*` 能力需部署 Cloudflare Pages Functions + D1。
+以上均为纯静态托管，单机战斗完整可玩；账号、好友、决斗等 `/api/*` 能力需部署 Cloudflare Pages Functions + D1。
 
 ## 玩法与系统
 
