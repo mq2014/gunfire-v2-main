@@ -23,11 +23,15 @@
     enemies: [], tracers: [], shells: [],
     keys: {}, mouseDown: false, ads: false, inspecting: 0, classicInspect: 0,
     lastMX: null, lastMY: null,   // 鼠标上次坐标（增量式转视角，停即停无惯性）
+    // 鼠标增量按「帧」消费：事件只累积，渲染帧统一施加，避免一帧内事件数忽多忽少造成画面一顿一顿
+    lookDX: 0, lookDY: 0,
+    edgeX: 0, edgeY: 0, edgeT: 0, mouseMoveT: 0, edgeTick: false,   // 边缘续转：本帧有移动事件才转，转速按 dt 匀速
+    camDistT: 1,                  // 相机防穿墙距离系数（平滑过渡，避免离散命中段跳变）
     paused: false, firstPerson: false, pauseBtns: [],
     dead: false, deadT: 0, deathBtns: [], hurtFlash: 0,   // 死亡结算 / 受伤红屏
     lean: 0, leanTarget: 0,      // Q/E 左右探头（平滑过渡）
     walkPhase: 0, moveAmt: 0,    // 行走动画相位与移动强度
-    reloadT: 0, fireT: 0, recoil: 0, kick: 0,   // recoil=散布增大；kick=枪口上抬（短促）
+    reloadT: 0, reloadTotal: 0, fireT: 0, recoil: 0, kick: 0,   // reloadTotal=换弹动画总时长
     kickSide: 0, flashT: 0,  // 水平偏转、枪口火焰计时（每把枪恢复速度不同）
     lastMoveT: 0,            // 最近一次真实 mousemove（用于验证「鼠标停下视角即停」）
     gunScale: 1,             // 当前枪模型的基准缩放（开火脉冲在其上叠加）
@@ -540,16 +544,23 @@
       }
     }
 
-    // 弹匣 / 弹鼓
+    // 弹匣 / 弹鼓（单独成组，换弹时整组退出再插回）
     if (cfg.mag) {
       var mg2 = cfg.mag;
+      var magGroup;
       if (mg2[3] === 'drum') {
-        cyl(mg2[1] / 2, mg2[1] / 2, mg2[2], dark, 0, -0.16, -rc[2] * 0.45, grp, 'x');
-        cyl(mg2[1] / 4, mg2[1] / 4, mg2[2] + 0.02, brass, 0, -0.16, -rc[2] * 0.45, grp, 'x');
+        magGroup = new THREE.Group(); grp.add(magGroup);
+        magGroup.position.set(0, -0.16, -rc[2] * 0.45);
+        cyl(mg2[1] / 2, mg2[1] / 2, mg2[2], dark, 0, 0, 0, magGroup, 'x');
+        cyl(mg2[1] / 4, mg2[1] / 4, mg2[2] + 0.02, brass, 0, 0, 0, magGroup, 'x');
+        magGroup.rotation.x = 0;
       } else {
-        var magMesh = box(mg2[0], mg2[1], mg2[2], dark, 0, -mg2[1] / 2 - 0.04, -rc[2] * 0.42, grp);
-        magMesh.rotation.x = -0.10;
+        magGroup = box(mg2[0], mg2[1], mg2[2], dark, 0, -mg2[1] / 2 - 0.04, -rc[2] * 0.42, grp);
+        magGroup.rotation.x = -0.10;
       }
+      grp.userData.mag = magGroup;
+      grp.userData.magHome = magGroup.position.clone();
+      grp.userData.magHomeRotX = magGroup.rotation.x;
     }
 
     // 握把
@@ -609,7 +620,10 @@
     var handR = box(0.18, 0.16, 0.2, glove, 0.02, -0.17, 0.02, grp);
     var handL = box(0.18, 0.16, 0.2, glove, -0.02, -0.13, -0.62, grp);
     box(0.19, 0.28, 0.22, sleeve, 0.02, -0.34, 0.1, grp);
-    box(0.19, 0.28, 0.22, sleeve, -0.02, -0.3, -0.7, grp);
+    var sleeveL = box(0.19, 0.28, 0.22, sleeve, -0.02, -0.3, -0.7, grp);
+    // 左手与套筒跟着弹匣动，换弹时能看到「摸弹匣」的动作
+    grp.userData.handL = handL; grp.userData.handLHome = handL.position.clone();
+    grp.userData.sleeveL = sleeveL; grp.userData.sleeveLHome = sleeveL.position.clone();
 
     // 枪口位置（用于曳光弹起点）
     var muzzle = new THREE.Object3D(); muzzle.position.set(0, 0.02, muzzleZ - 0.02); grp.add(muzzle);
@@ -672,7 +686,7 @@
     T.player.hp = T.player.maxHp = 1000;
     var gp = g('player');
     if (gp) { gp.hp = gp.maxHp || 1000; gp.dead = false; gp.deadT = 0; }
-    T.reloadT = 0; T.fireT = 0; T.inspecting = 0; T.classicInspect = 0; T.ads = false;
+    T.reloadT = 0; T.reloadTotal = 0; T.fireT = 0; T.inspecting = 0; T.classicInspect = 0; T.ads = false;
     T.mouseDown = false; T.recoil = 0; T.kick = 0; T.kickSide = 0; T.flashT = 0;
     T.lastMoveT = 0; T.killCount = 0; T.elapsed = 0;
     T.hitMark = 0; T.hitKill = 0; T.hitDmg = 0; T.hitDmgT = 0;
@@ -683,6 +697,8 @@
     T.weaponTipT = 0; T.viewTipT = 0; T.pauseSub = '';
     T.relockTries = 0; T.blurred = false;
     T.lockFails = 0; T.lockBlocked = false; T.skipLockedMove = false; T.lockHintT = 7600;
+    T.lookDX = 0; T.lookDY = 0; T.edgeX = 0; T.edgeY = 0; T.edgeT = 0; T.mouseMoveT = 0; T.edgeTick = false;
+    T.camDistT = 1;
     if (T.relockTimer) { clearTimeout(T.relockTimer); T.relockTimer = 0; }
     T.lastMX = null; T.lastMY = null;   // 重置鼠标增量基准，防止视角跳变
     clearBlood();
@@ -824,12 +840,14 @@
       if (!T.active || T.paused || T.dead) return;
       var dx, dy;
       if (document.pointerLockElement === T.canvas) {
-        // 锁定指针：直接用浏览器给出的增量，停即停且不会撞窗口边缘
+        // 锁定指针：浏览器给出原始增量，停即停且不会撞窗口边缘
         if (T.skipLockedMove) { T.skipLockedMove = false; T.lastMoveT = Date.now(); return; }
         // 单次增量限幅：防止解锁/重锁瞬间出现异常大位移把视角甩飞
         dx = clamp(e.movementX || 0, -180, 180);
         dy = clamp(e.movementY || 0, -180, 180);
+        T.edgeX = 0; T.edgeY = 0;
       } else {
+        T.edgeX = 0; T.edgeY = 0;
         // 未锁指针：用「本次坐标 - 上次坐标」增量，绝不用相对中心的绝对位置，
         // 否则鼠标停在偏离中心处会持续产生转向（表现为惯性/漂移）
         if (T.lastMX == null) { T.lastMX = e.clientX; T.lastMY = e.clientY; T.lastMoveT = Date.now(); return; }
@@ -840,25 +858,25 @@
         // 之前放在 update() 里按帧累加会让鼠标停在边缘时视图一直自转，正是"停不下来"的根因。
         var br = T.canvas && T.canvas.getBoundingClientRect();
         if (br && br.width > 0 && br.height > 0) {
-          // 坐标必须夹到 [0,1]：鼠标跑出画布（预览面板外侧）时倍率会超过 1，
-          // 否则每一个事件都会把视角越转越快，表现为「鼠标一出界画面就狂转」
+          // 坐标夹到 [0,1]：鼠标跑出画布时倍率不能失控。
+          // 这里只记录「边缘方向 + 强度」，真正的续转在 update() 里按时间匀速施加，
+          // 不再按「每个事件固定步数」累加 —— 事件频率一变转速就忽快忽慢，正是旋转抽搐的根因。
           var fx = clamp((e.clientX - br.left) / br.width, 0, 1);
           var fy = clamp((e.clientY - br.top) / br.height, 0, 1);
-          var ez = 0.10, step = 22;
-          if (fx < ez) dx -= step * (1 - fx / ez);
-          else if (fx > 1 - ez) dx += step * ((fx - (1 - ez)) / ez);
-          if (fy < ez) dy -= step * (1 - fy / ez);
-          else if (fy > 1 - ez) dy += step * ((fy - (1 - ez)) / ez);
+          var ez = 0.10;
+          T.edgeX = 0; T.edgeY = 0;
+          if (fx < ez) T.edgeX = -(1 - fx / ez);
+          else if (fx > 1 - ez) T.edgeX = (fx - (1 - ez)) / ez;
+          if (fy < ez) T.edgeY = -(1 - fy / ez);
+          else if (fy > 1 - ez) T.edgeY = (fy - (1 - ez)) / ez;
+          if (T.edgeX || T.edgeY) { T.edgeT = Date.now(); T.edgeTick = true; }
         }
       }
       // 统一限幅：鼠标移出画布再回来（或预览面板边界跳跃）时 clientX 会突变，
       // 不限幅会让视角瞬间甩飞；正常甩头灵敏度不受影响
       dx = clamp(dx, -180, 180); dy = clamp(dy, -180, 180);
-      T.lastMoveT = Date.now();
-      // 鼠标向右 → 视角向右（yaw 增大），向左 → 视角向左；增量驱动，无惯性
-      // 水平与俯仰都不设上限：可 360° 连续旋转、画面持续跟随（用欧拉角构造朝向，避免翻转奇异点）
-      T.player.yaw += dx * 0.0026;
-      T.player.pitch -= dy * 0.0022;
+      T.lookDX += dx; T.lookDY += dy;    // 只累积，等渲染帧统一消费
+      T.lastMoveT = T.mouseMoveT = Date.now();
     });
     // 滚轮切枪
     window.addEventListener('wheel', function (e) {
@@ -893,7 +911,7 @@
     if (!T.loadout.length || i < 0 || i >= T.loadout.length || i === T.slot) return;
     T.slot = i; T.weapon = T.loadout[i];
     T.ammo = weaponDef().mag; T.reserve = 180;   // 切枪重置弹匣与备弹
-    T.reloadT = 0; T.fireT = 0; T.ads = false; T.recoil = 0;
+    T.reloadT = 0; T.reloadTotal = 0; T.fireT = 0; T.ads = false; T.recoil = 0;
     T.weaponTip = weaponDef().name + ' 已装备'; T.weaponTipT = 1300;
     updateGunModel();
     if (g('SFX') && g('SFX').pick) g('SFX').pick();
@@ -911,6 +929,8 @@
     var w = weaponDef();
     if (magCount() >= w.mag || reserveCount() <= 0) return;
     T.reloadT = w.reload || 1500;
+    T.reloadTotal = T.reloadT;      // 动画进度按这个总时长归一化
+    T.ads = false;                  // 换弹时收镜，避免侧翻后准心跟着镜筒乱跑
     if (g('SFX') && g('SFX').reload) g('SFX').reload();
   }
 
@@ -1132,8 +1152,25 @@
     if (!T.active || T.paused) return;   // 暂停：冻结全部游戏逻辑
     T.elapsed += dt;
 
-    // 视角只由真实 mousemove 事件驱动（见上面的监听器）：
-    // 不在这里按帧累加任何转向，鼠标一停 yaw/pitch 立刻定住，没有任何惯性或自转。
+    // ===== 视角：事件只累积增量，渲染帧统一消费 =====
+    // 之前在每个 mousemove 里直接改 yaw/pitch：一帧内来 3 个事件就跳 3 倍、下一帧 0 个就不动，
+    // 画面表现为旋转时一顿一顿地「抽搐」。改成帧内一次性施加后，转角与渲染节奏对齐。
+    var lookX = T.lookDX, lookY = T.lookDY;
+    T.lookDX = 0; T.lookDY = 0;
+    // 未锁指针（预览面板）时的边缘续转：转速按 dt 固定，不随鼠标事件频率波动；
+    // 但只有「本渲染帧内确实来过 mousemove 事件」才推进 —— 事件一停，下一帧立刻不转，
+    // 严格保持「鼠标停下视角即停」，没有任何拖尾/惯性/自转。
+    var edgeLive = document.pointerLockElement !== T.canvas && T.edgeTick && (T.edgeX || T.edgeY);
+    T.edgeTick = false;
+    var edgeYaw = 0, edgePitch = 0;
+    if (edgeLive) {
+      var ea = 3.0 * dt / 1000;          // 固定 3 rad/s
+      edgeYaw = T.edgeX * ea;
+      edgePitch = T.edgeY * ea * 0.85;
+    }
+    // 水平与俯仰都不设上限：可 360° 连续旋转、画面持续跟随（用欧拉角构造朝向，避免翻转奇异点）
+    T.player.yaw += lookX * 0.0026 + edgeYaw;
+    T.player.pitch -= lookY * 0.0022 + edgePitch;
     if (T.fireT > 0) T.fireT -= dt;
     if (T.hitMark > 0) T.hitMark -= dt;
     if (T.hitKill > 0) T.hitKill -= dt;
@@ -1148,7 +1185,7 @@
     if (T.reloadT > 0) {
       T.reloadT -= dt;
       if (T.reloadT <= 0) {
-        T.reloadT = 0;
+        T.reloadT = 0; T.reloadTotal = 0;
         var w = weaponDef(), need = w.mag - magCount(), take = Math.min(need, reserveCount());
         setMag(magCount() + take); addReserve(take);
       }
@@ -1209,15 +1246,17 @@
       var shoulder = (T.ads ? 0.55 : 1.15) + leanOff;   // 越肩：镜头偏右，探头时侧移
       var camPos = eye.clone().sub(dir.clone().multiplyScalar(dist)).add(right.clone().multiplyScalar(shoulder));
       camPos.y += (T.ads ? 0.18 : 0.58) - Math.abs(leanOff) * 0.10;
-      // 相机也不能穿进实体掩体：从眼睛往相机方向逐步试探，撞到就拉近
-      for (var ci = 1; ci <= 6; ci++) {
-        var t = ci / 6;
-        var test = eye.clone().lerp(camPos, t);
-        if (collideAt(test.x, test.z, 0.28)) {
-          camPos.copy(eye.clone().lerp(camPos, Math.max(0.18, t - 0.16)));
-          break;
-        }
+      // 相机也不能穿进实体掩体：细分试探求出可用「距离系数」，再对系数做时间平滑。
+      // 原来只有 6 段且直接 copy 命中点，旋转经过掩体时命中段一跳，相机就瞬移一大截 ——
+      // 这是旋转时画面「抽搐」的另一个来源；现在距离只能连续变化。
+      var rawCam = camPos.clone(), wantT = 1;
+      for (var ci = 1; ci <= 16; ci++) {
+        var ct = ci / 16;
+        var test = eye.clone().lerp(rawCam, ct);
+        if (collideAt(test.x, test.z, 0.28)) { wantT = Math.max(0.18, ct - 0.06); break; }
       }
+      T.camDistT += (wantT - T.camDistT) * Math.min(1, dt / 70);
+      camPos.copy(eye.clone().lerp(rawCam, T.camDistT));
       // 抬头/翻转时相机不能钻到地面以下：地面是单面材质，从背面看会被遮挡成黑屏，
       // 这就是垂直方向的「死角」。把相机高度限制在地面之上，朝向仍由完整 pitch 决定，
       // 因此画面可以连续翻转 360° 而不中断、不穿模。
@@ -1246,6 +1285,12 @@
         ud.armL.rotation.x = T.player.onGround ? -sw * 0.55 : -0.35;
         ud.armR.rotation.x = T.player.onGround ? sw * 0.55 : -0.35;
         ud.gunPivot.rotation.x = -T.player.pitch * 0.6 + Math.abs(Math.sin(T.walkPhase)) * 0.03 * amp;
+        // 换弹时第三人称也能看到角色抬手换匣、枪身微抬
+        var rbend = (T.reloadT > 0 && T.reloadTotal > 0)
+          ? Math.sin(Math.PI * clamp(1 - T.reloadT / T.reloadTotal, 0, 1)) : 0;
+        ud.armL.rotation.x -= rbend * 0.42;
+        ud.armR.rotation.x += rbend * 0.15;
+        ud.gunPivot.rotation.x += rbend * 0.12;
       }
     }
     // 后坐力抬头：镜头与枪口同步上抬（开镜/腰射都生效），幅度按枪型
@@ -1302,17 +1347,46 @@
         ry = -1.15 * (1 - smooth(k)); rz = 0;
         boltZ = boltZ + Math.sin(Math.PI * Math.min(1, (0.82 + 0.13 - p) / 0.13)) * 0.05;
       }
+    } else if (T.reloadT > 0 && T.reloadTotal > 0) {
+      // ===== R 换弹动作：下沉侧翻 → 退弹匣 → 插新弹匣 → 拉枪栓 → 回正 =====
+      var rp = clamp(1 - T.reloadT / T.reloadTotal, 0, 1);
+      var seg = function (a, b) { return smooth(clamp((rp - a) / (b - a), 0, 1)); };
+      var down = seg(0, 0.16) * (1 - seg(0.84, 1));
+      gx = 0.16 - 0.10 * down;
+      gy = (T.ads ? aimY : baseY) - 0.20 * down;
+      gz = (T.ads ? -0.5 : baseZ) - 0.06 * down;
+      rx = 0.32 * down; ry = -0.45 * down; rz = 0.40 * down;
+      // 新弹匣插好后拉一下枪栓（后拉 → 弹回）
+      var pull = seg(0.66, 0.76) * (1 - seg(0.78, 0.88));
+      boltZ = boltZ + pull * 0.24;
     }
     // 走路时枪身轻微摆动 + 探头横移与侧倾，动作跟着身体一起动
     gx += Math.sin(T.walkPhase) * 0.014 * T.moveAmt + T.lean * 0.045;
     gy += Math.abs(Math.sin(T.walkPhase)) * 0.011 * T.moveAmt;
     rz += -T.lean * 0.09;
     T.viewGun.rotation.set(rx, ry, rz);
-    T.viewGun.position.lerp(new THREE.Vector3(gx, gy + (T.reloadT > 0 ? -0.22 : 0), gz),
+    T.viewGun.position.lerp(new THREE.Vector3(gx, gy, gz),
                             Math.min(1, dt / (T.kick > 0.02 ? 28 : 70)));
 
-    // ===== 开火时枪模型真的发生变化（每把枪幅度不同，随各自回正速度弹回）=====
+    // ===== 换弹时弹匣真的退出再插回，左手跟着去摸弹匣 =====
     var ud = T.viewGun.userData;
+    if (ud.mag && ud.magHome) {
+      var rprog = T.reloadTotal > 0 ? clamp(1 - T.reloadT / T.reloadTotal, 0, 1) : 1;
+      var drop = 0;
+      if (T.reloadT > 0) {
+        if (rprog < 0.44) drop = smooth(clamp((rprog - 0.14) / 0.30, 0, 1)) * 0.62;  // 旧弹匣落下
+        else drop = (1 - smooth(clamp((rprog - 0.46) / 0.24, 0, 1))) * 0.62;         // 新弹匣插回
+      }
+      ud.mag.position.set(ud.magHome.x, ud.magHome.y - drop, ud.magHome.z + drop * 0.10);
+      ud.mag.rotation.x = (ud.magHomeRotX || 0) - drop * 0.55;
+      if (ud.handL && ud.handLHome) {
+        ud.handL.position.set(ud.handLHome.x, ud.handLHome.y - drop * 0.45, ud.handLHome.z + drop * 0.06);
+        ud.handL.rotation.z = -drop * 0.35;
+      }
+      if (ud.sleeveL && ud.sleeveLHome) {
+        ud.sleeveL.position.set(ud.sleeveLHome.x, ud.sleeveLHome.y - drop * 0.34, ud.sleeveLHome.z + drop * 0.05);
+      }
+    }
     // 1) 拉机柄被后坐推着往后退
     if (ud.bolt) ud.bolt.position.z = boltZ + T.kick * 0.055;
     // 2) 泵动式霰弹枪的护木前后滑动
@@ -1636,7 +1710,13 @@
       rr(VW - 20 - blw, VH - 86, blw, 20, 'rgba(160,110,40,0.78)');
       txt(barLabel, VW - 28, VH - 72, '#fff0c0', 12, 'right');
     }
-    if (T.reloadT > 0) txt('换弹中…', VW / 2, VH / 2 + 70, '#f0c060', 16, 'center');
+    if (T.reloadT > 0) {
+      var rprog = T.reloadTotal > 0 ? clamp(1 - T.reloadT / T.reloadTotal, 0, 1) : 0;
+      var rbw = 180, rbx = VW / 2 - rbw / 2, rby = VH / 2 + 82;
+      txt('换弹中…', VW / 2, VH / 2 + 70, '#f0c060', 16, 'center');
+      rr(rbx, rby, rbw, 6, 'rgba(4,8,6,0.65)');
+      rr(rbx, rby, rbw * rprog, 6, '#e0bd3e');
+    }
     if (T.inspecting > 0) txt('检视武器', VW / 2, VH / 2 + 70, '#c9d6b0', 16, 'center');
     if (T.classicInspect > 0) {
       var cp = 1 - T.classicInspect / 4200;
@@ -1855,7 +1935,17 @@
         rec: (function () { var c = gunRec(); return { k: c.k, rise: c.rise, rec: c.rec, flash: c.flash }; })(),
         ads: T.ads,
         gunRotX: T.viewGun ? +T.viewGun.rotation.x.toFixed(3) : 0,
+        gunRotY: T.viewGun ? +T.viewGun.rotation.y.toFixed(3) : 0,
+        gunRotZ: T.viewGun ? +T.viewGun.rotation.z.toFixed(3) : 0,
+        gunY: T.viewGun ? +T.viewGun.position.y.toFixed(3) : 0,
         gunZ: T.viewGun ? +T.viewGun.position.z.toFixed(3) : 0,
+        reloadTotal: Math.round(T.reloadTotal),
+        magDrop: (T.viewGun && T.viewGun.userData.mag && T.viewGun.userData.magHome)
+          ? +(T.viewGun.userData.magHome.y - T.viewGun.userData.mag.position.y).toFixed(3) : 0,
+        boltZ: (T.viewGun && T.viewGun.userData.bolt) ? +T.viewGun.userData.bolt.position.z.toFixed(3) : 0,
+        lookPending: [+T.lookDX.toFixed(2), +T.lookDY.toFixed(2)],
+        edge: [+T.edgeX.toFixed(2), +T.edgeY.toFixed(2)],
+        camDistT: +T.camDistT.toFixed(3),
         gunParts: T.viewGun ? T.viewGun.children.length : 0,
         muzzleZ: T.viewGun && T.viewGun.userData.muzzle
           ? +T.viewGun.userData.muzzle.getWorldPosition(new THREE.Vector3()).z.toFixed(3) : 0,
