@@ -859,7 +859,20 @@
       var dx = p.x - T.player.x, dz = p.z - T.player.z;
       if (dx * dx + dz * dz < 3.24) {          // 1.8m 内自动拾取
         T.reserve += 50;                        // addReserve() 是换弹扣减，这里必须直接增加
-        T.weaponTip = '子弹包  +50 发'; T.weaponTipT = 1600;
+        // 回血 50：TPS 血量以全局 player 为准，T.player.hp 同步显示
+        var heal = 50, pg = g('player');
+        if (pg) {
+          var max = pg.maxHp || 1000;
+          var before = pg.hp;
+          pg.hp = Math.min(max, pg.hp + heal);
+          T.player.hp = pg.hp;
+          heal = Math.round(pg.hp - before);
+        } else {
+          var beforeT = T.player.hp;
+          T.player.hp = Math.min(T.player.maxHp || 1000, T.player.hp + heal);
+          heal = Math.round(T.player.hp - beforeT);
+        }
+        T.weaponTip = '子弹包  +50 发  +' + heal + ' 血'; T.weaponTipT = 1600;
         if (g('SFX') && g('SFX').pick) g('SFX').pick();
         T.scene.remove(p.mesh); T.pickups.splice(i, 1);
         continue;

@@ -12,7 +12,7 @@
 
 一款网页射击对战游戏。前端以 Three.js 渲染 3D 战场，后端用 Cloudflare Pages Functions + D1 数据库提供账号、好友、在线状态与决斗邀请等真实联网能力。
 
-> **在线游玩**：[枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/) · [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213fx) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3) — 打开后点击「游客试玩（免登录）」即可直接开玩。
+> **在线游玩**：[枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/) · [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213heal50) · [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3) — 打开后点击「游客试玩（免登录）」即可直接开玩。
 
 > 作品仍在迭代中，仓库随开发进度同步。
 
@@ -56,11 +56,12 @@
 - **独立备弹**：TPS 使用独立备弹，不影响横版战役的弹药数据
 - **文件**：`tps3d.js`（独立 TPS 引擎，使用独立的 `#tpsgl` canvas，与横版 `#gl` 互不冲突）
 
-## 击杀掉落 · 子弹包
+## 击杀掉落 · 子弹包（回弹 + 回血）
 
 - 每名敌人被击杀都会掉落**一个子弹包**（固定掉落，不是概率），横版 3D 战役与越肩 TPS 两套战斗都生效。
-- 靠近即自动拾取，**备弹 +50 发**；横版也可用右键拾取，HUD 弹出「子弹包 +50 发」，掉落物上方显示 `+50 / 子弹包` 标签。
-- 横版走 `drops` 数组（`type: 'ammo'`、`ammo: 50`），`battle3d.js` 用黄铜弹药箱 + 三颗立起子弹的独立模型渲染，与宝石类掉落一眼可区分；TPS 走 `TPS3D` 的 `pickups`，1.8m 内自动拾取，45 秒后自动回收，重开局清空。
+- 靠近即自动拾取，**备弹 +50 发 且 生命 +50 点**（不超过血量上限）；横版也可用右键拾取，HUD 弹出「子弹包 +50 发 +50 血」，掉落物上方显示 `+50 / 子弹包` 标签。已回满血时只补备弹，不浪费。
+- 横版走 `drops` 数组（`type: 'ammo'`、`ammo: 50`），拾取处同步 `player.hp = Math.min(player.maxHp, player.hp + 50)`；`battle3d.js` 用黄铜弹药箱 + 三颗立起子弹的独立模型渲染，与宝石类掉落一眼可区分。
+- TPS 走 `TPS3D` 的 `pickups`，1.8m 内自动拾取，`updatePickups()` 同时给全局 `player.hp` 与 `T.player.hp` 回 50 血（以全局玩家为准、不超上限），45 秒后自动回收，重开局清空。
 
 ## 枪箱 · 改枪系统 / X 侧瞄
 
@@ -75,7 +76,7 @@
 点击下方链接，在登录页点击「游客试玩（免登录）」即可直接游玩：
 
 - [枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/)（Cloudflare Pages 当前部署的 3D 版本，已替代原 2D 站点）
-- [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213fx)（随 `main` 分支自动更新，当前为含「枪箱改枪 / X 侧瞄」的最新版）
+- [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213heal50)（随 `main` 分支自动更新，当前为含「枪箱改枪 / X 侧瞄」的最新版）
 - [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3)（独立部署，需重新发布后才会同步最新改动）
 
 > 链接已带版本号以绕过缓存；若预览面板仍是旧画面，请用新链接在浏览器新标签页打开，或按 `Ctrl + F5`（Mac：`Cmd + Shift + R`）强制刷新。

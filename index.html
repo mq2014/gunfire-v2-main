@@ -1221,7 +1221,7 @@ function tryPickup() {
     var d = drops[i];
     if (Math.abs((d.x + d.w / 2) - (player.x + player.w / 2)) < 24 && Math.abs((d.y + d.h / 2) - (player.y + player.h / 2)) < 30) {
       if (d.type === 'gren') { if (player.grens < GREN_CAP) { player.grens++; player.lootedValue += SHOP_PRICES.grenade; } drops.splice(i, 1); SFX.pick(); return; }
-      if (d.type === 'ammo') { player.reserve += (d.ammo || 50); bannerText = '子弹包  +' + (d.ammo || 50) + ' 发'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); return; }
+      if (d.type === 'ammo') { player.reserve += (d.ammo || 50); var hh = Math.min(50, player.maxHp - player.hp); player.hp += hh; bannerText = '子弹包  +' + (d.ammo || 50) + ' 发  +' + hh + ' 血'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); return; }
       if (d.type === 'gun') {
         var gk = d.gun;
         if (ownsGun(gk)) {
@@ -2276,7 +2276,7 @@ function stepDrops(dt) {
     else if (player && !player.dead) {
       var near = Math.abs((d.x + d.w / 2) - (player.x + player.w / 2)) < 22 && Math.abs((d.y + d.h / 2) - (player.y + player.h / 2)) < 30;
       if (near) {
-        if (d.type === 'ammo') { player.reserve += (d.ammo || 50); bannerText = '子弹包  +' + (d.ammo || 50) + ' 发'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); }
+        if (d.type === 'ammo') { player.reserve += (d.ammo || 50); var hh = Math.min(50, player.maxHp - player.hp); player.hp += hh; bannerText = '子弹包  +' + (d.ammo || 50) + ' 发  +' + hh + ' 血'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'coin') { player.coins += d.val; player.lootedValue += d.val; drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'card') { player.cards[d.lv].push(CARD_DURA); player.lootedValue += (CARD_PRICES[d.lv] || 0); drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'sell') { player.sell[d.lv] = (player.sell[d.lv] || 0) + 1; player.lootedValue += sellVal(d.lv); drops.splice(i, 1); SFX.pick(); }
