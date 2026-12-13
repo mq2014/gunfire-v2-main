@@ -81,7 +81,7 @@
 **直接复制下方链接到浏览器打开，在登录页点击「游客试玩（免登录）」即可游玩：**
 
 ```
-https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213heal50b
+https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213sp1
 ```
 
 备用链接：
