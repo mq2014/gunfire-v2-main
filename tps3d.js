@@ -1,9 +1,9 @@
 /* ============================================================
  * tps3d.js — 枪林弹雨 V2 · 越肩第三人称（TPS）战斗模式
  *
- * 独立的 3D 战斗引擎，复用游戏的 player 武器数据（bar/mag/reserve/hp）。
+ * 全游戏唯一的战斗引擎（2D 横版与 battle3d.js 已删除），复用 player 武器数据（bar/mag/reserve/hp）。
  * 透视相机越肩跟随，WASD 自由移动，鼠标转视角，右键开镜，左键开火。
- * 与 Battle3D（横版 2.5D）互斥：TPS 激活时接管 #gl canvas。
+ * 战斗画面由 #tpsgl 渲染，#cv 只叠加 HUD / 菜单；所有战斗入口统一调用 TPS3D.start()。
  * ============================================================ */
 (function (global) {
   'use strict';
@@ -22,6 +22,9 @@
     player: { x: 0, z: 0, y: 0, vy: 0, onGround: true, yaw: 0, pitch: 0, hp: 1000, maxHp: 1000 },
     enemies: [], tracers: [], shells: [], pickups: [],   // pickups=击杀掉落的弹药包
     spires: [], spireSpawned: 0, spireRelocT: 0,        // 复活桩：3 座 / 累计增援 / 重部署计时
+    // 出击任务：由大厅/商城选关、难度与模式入口传入，决定复活桩布置与敌方强度
+    mission: { level: 0, diff: 0, fun: false, duel: false, label: '' },
+    enemyDmg: 18, enemyHp: 100,
     keys: {}, mouseDown: false, ads: false, inspecting: 0, classicInspect: 0,
     lastMX: null, lastMY: null,   // 鼠标上次坐标（增量式转视角，停即停无惯性）
     // 鼠标增量按「帧」消费：事件只累积，渲染帧统一施加，避免一帧内事件数忽多忽少造成画面一顿一顿
@@ -70,7 +73,7 @@
     try {
       document.documentElement.style.cursor = c;
       document.body.style.cursor = c;
-      var ids = ['cv', 'stage', 'wrap', 'tpsgl', 'gl'];
+      var ids = ['cv', 'stage', 'wrap', 'tpsgl'];
       for (var i = 0; i < ids.length; i++) {
         var el = document.getElementById(ids[i]);
         if (el) el.style.cursor = c;
@@ -1050,8 +1053,10 @@
   }
   // 在参考点周围找随机位置：避开实体掩体，三座桩互相至少隔 15m
   function spireSpot(px, pz, taken) {
+    // 关卡越高，三座桩铺得越开（地图/关卡布局保持不变，只改变随机布点环带）
+    var ring = 20 + T.mission.level * 1.8;
     for (var t = 0; t < 32; t++) {
-      var a = rnd() * Math.PI * 2, d = 20 + rnd() * 22;
+      var a = rnd() * Math.PI * 2, d = ring + rnd() * 22;
       var x = px + Math.sin(a) * d, z = pz + Math.cos(a) * d;
       if (collideAt(x, z, 1.4)) continue;
       var ok = true;
@@ -1062,7 +1067,7 @@
       if (ok) return [x, z];
     }
     var a2 = rnd() * Math.PI * 2 + taken.length * 2.094;   // 兜底：等分三角
-    return [px + Math.sin(a2) * 28, pz + Math.cos(a2) * 28];
+    return [px + Math.sin(a2) * (28 + T.mission.level * 1.8), pz + Math.cos(a2) * (28 + T.mission.level * 1.8)];
   }
   function spawnSpires(px, pz, quiet, states) {
     clearSpires();
@@ -1144,7 +1149,7 @@
   function spawnEnemy(from) {
     var e = {
       mesh: makeSoldier(['#6f7a4a', '#7a7050', '#5a6a5a', '#7a6048'][Math.floor(rnd() * 4)]),
-      hp: 100, maxHp: 100, fireT: 600 + rnd() * 1800,
+      hp: T.enemyHp, maxHp: T.enemyHp, fireT: 600 + rnd() * 1800,
       walk: rnd() * 6, dead: false, deadT: 0, hitT: 0,
       strafe: (rnd() - 0.5) * 2
     };
@@ -1230,8 +1235,15 @@
   }
 
   /* ---------- 开始 / 停止 ---------- */
-  function start(weapon, preset) {
+  function start(weapon, preset, mission) {
     if (!T.ready) return;
+    // 出击任务：选关 / 商城难度 / 跑酷 / 1V1 入口统一传入；重开局沿用上局任务
+    var m = mission || T.mission || {};
+    var lv = clamp(m.level | 0, 0, 9), df = clamp(m.diff | 0, 0, 2);
+    T.mission = { level: lv, diff: df, fun: !!m.fun, duel: !!m.duel, label: m.label || '' };
+    // 关卡与难度只影响敌方强度 + 复活桩布置环带；开局 13 敌 / 每桩 3 秒 / 上限 18 保持不变
+    T.enemyHp = 100 + lv * 6 + df * 15;
+    T.enemyDmg = 18 + lv * 1.2 + df * 3;
     // 出击配装由大厅传入（最多 2 把）；未传时退回武器栏里的前两把
     buildLoadout(weapon || (g('player') && g('player').wp), preset);
     T.player.x = 0; T.player.z = 12; T.player.y = 0; T.player.vy = 0; T.player.onGround = true;
@@ -2240,7 +2252,7 @@
           var to = new THREE.Vector3(px, 1.5, pz);
           var coverHit = lineBlocked(from, to, true);
           if (coverHit) spawnTracer(from, coverHit, '#ff8a5a');   // 子弹打在掩体上
-          else { spawnTracer(from, to, '#ff8a5a'); hurtPlayer(18); }
+          else { spawnTracer(from, to, '#ff8a5a'); hurtPlayer(T.enemyDmg || 18); }
         }
       }
     }
@@ -2296,7 +2308,7 @@
     txt('击杀 ' + T.killCount + '   ·   存活 ' + (T.elapsed / 1000).toFixed(1) + ' 秒',
         VW / 2, 250, '#e8dcb0', 17, 'center');
     var defs = [
-      ['再来一局', function () { start(T.weapon, T.loadout); }],
+      ['再来一局', function () { start(T.weapon, T.loadout, T.mission); }],
       ['退出到大厅', function () { autoExit(); }]
     ];
     T.deathBtns = [];
@@ -2526,6 +2538,11 @@
     txt('复活桩 ' + spLeft + '/' + T.spires.length + ' · 敌军 ' + aliveEnemyCount() + '/' + T.maxEnemies +
         ' · 每座 3 秒增援（打掉桩可停刷）', 20, 52, spLeft ? '#e0805a' : '#9fc08a', 12);
     txt(T.firstPerson ? '第一人称' : '越肩视角', VW - 20, 30, '#8fd8a0', 13, 'right');
+    // 出击任务（关卡 / 难度 / 模式）：所有战斗入口统一为越肩 3D 后，仍能看出自己从哪张地图进来
+    var dif = (g('DIFFS') && g('DIFFS')[T.mission.diff]) ? g('DIFFS')[T.mission.diff].name : '';
+    txt((T.mission.label || '自由出击') + (dif ? ' · ' + dif : '') +
+        (T.mission.fun ? ' · 跑酷' : '') + (T.mission.duel ? ' · 1V1' : ''),
+        VW - 20, 52, '#e0c890', 12, 'right');
     if (T.viewTipT > 0) txt(T.viewTip, VW / 2, 60, '#e8e0c0', 20, 'center');
     if (T.weaponTipT > 0) txt(T.weaponTip, VW / 2, 88, '#f0c060', 16, 'center');
     if (Math.abs(T.lean) > 0.06) {
@@ -2580,7 +2597,7 @@
         ['继续游戏', function () { resume(); }],
         ['选择武器（当前：' + ((g('WEAPONS') && g('WEAPONS')[T.weapon]) ? g('WEAPONS')[T.weapon].name : T.weapon) + '）', function () { T.pauseSub = 'weapon'; }],
         ['切换视角（' + (T.firstPerson ? '第一人称' : '越肩') + '）', function () { toggleView(); }],
-        ['重新开始', function () { start(T.weapon, T.loadout); }],
+        ['重新开始', function () { start(T.weapon, T.loadout, T.mission); }],
         ['退出到大厅', function () { stop(); if (g('exitTPS')) g('exitTPS')(); }]
       ];
     }
@@ -2871,6 +2888,7 @@
                    hp: Math.round(s.hp), t: Math.round(s.t) };
         }),
         spireSpawned: T.spireSpawned, spireCount: T.spires.length, maxEnemies: T.maxEnemies,
+        mission: T.mission, enemyHp: T.enemyHp, enemyDmg: +T.enemyDmg.toFixed(2),
         pickups: T.pickups.length, reserve: reserveCount(),
         hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
         hitPart: T.hitPart, hitBars: T.hitBars, hitColor: T.hitKill > 0 ? 'red' : 'white',
