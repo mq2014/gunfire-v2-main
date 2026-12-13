@@ -77,7 +77,13 @@
 
 ## 在线游玩
 
-点击下方链接，在登录页点击「游客试玩（免登录）」即可直接游玩：
+**直接复制下方链接到浏览器打开，在登录页点击「游客试玩（免登录）」即可游玩：**
+
+```
+https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213heal50b
+```
+
+备用链接：
 
 - [枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/)（Cloudflare Pages 独立部署，已替代原 2D 站点；需单独同步才含本轮改动）
 - [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213heal50b)（随 `main` 分支自动更新，当前为含「开镜提速 / 高倍镜额外加速 / 出击配装最多 2 把枪 / 补给回血 50」的最新版）
