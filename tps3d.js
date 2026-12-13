@@ -42,7 +42,8 @@
     // 腰射：出厂精度百分比（不满）、准心目标距离、近/中/远三档
     hipPct: 34, hipDist: 0, hipTier: 2,
     laserBeam: null, laserDot: null, laserHit: null, laserJitter: { x: 0, y: 0 },
-    loadout: [], slot: 0,    // 3D 模式可用武器（复用武器栏 bar），当前槽位
+    loadout: [], slot: 0,    // 出击配装：最多 2 把（进图前在大厅选定），当前槽位
+    magCache: {},            // 两把枪各自的弹匣 / 备弹，切枪不丢弹
     scopeY: 0.19,            // 镜筒中心相对枪组的高度（开镜对齐用）
     weaponTipT: 0, weaponTip: '',
     mats: {}, sceneObjs: [],
@@ -1075,10 +1076,10 @@
   }
 
   /* ---------- 开始 / 停止 ---------- */
-  function start(weapon) {
+  function start(weapon, preset) {
     if (!T.ready) return;
-    // 构建可选武器列表（武器栏里装备的枪），优先装备当前手持枪
-    buildLoadout(weapon || (g('player') && g('player').wp));
+    // 出击配装由大厅传入（最多 2 把）；未传时退回武器栏里的前两把
+    buildLoadout(weapon || (g('player') && g('player').wp), preset);
     T.player.x = 0; T.player.z = 12; T.player.y = 0; T.player.vy = 0; T.player.onGround = true;
     T.player.yaw = 0; T.player.pitch = 0;
     T.player.hp = T.player.maxHp = 1000;
@@ -1103,6 +1104,8 @@
     clearBlood();
     clearPickups();
     T.ammo = weaponDef().mag; T.reserve = 180;
+    T.magCache = {}; T.magCache[T.weapon] = { ammo: T.ammo, reserve: T.reserve };
+    T.camera.fov = 72; T.camera.updateProjectionMatrix();   // 重开时不要残留上局的高倍镜窄视野
     T.canted = false; T.cantedT = 0; T.adsBlend = 0; T.laserHit = null;
     killAllEnemies();
     for (var i = 0; i < 4; i++) spawnEnemy();
@@ -1156,7 +1159,7 @@
         if (g('SFX') && g('SFX').jump) g('SFX').jump();
       }
       // 数字键 1-7 选择对应枪械（火箭炮移除后，3D 模式共 7 把枪）
-      var dm = /^Digit([1-7])$/.exec(e.code);
+      var dm = /^Digit([1-2])$/.exec(e.code);
       if (dm) selectWeapon(parseInt(dm[1], 10) - 1);
       if (['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].indexOf(e.code) >= 0) e.preventDefault();
     });
@@ -1297,13 +1300,27 @@
     var W = g('WEAPONS');
     return (W && W[T.weapon]) || { mag: 30, rate: 130, dmg: 18, pellets: 1, spread: 0.05, range: 600, auto: true, reload: 1500 };
   }
-  // 3D 战术行动：可选全部枪械（不受武器栏 bar 限制，新玩家也能换枪）
-  // 顺序固定：手枪 / 冲锋枪 / 突击步枪 / 霰弹枪 / 机枪 / 狙击枪 / 反弹枪（火箭炮已移除）
+  // 3D 战术行动：出击配装最多 2 把枪（进图前在大厅「出击配装」里选好）。
+  // 步骤：1) 优先用外部传入的 preset；2) 没有则从武器栏取前两把；3) 再兜底默认 rifle/pistol。
+  // 任何路径都强制去重并截断到 2，战斗中滚轮 / 1·2 / 暂停菜单都只在这两把之间切。
   var ALL_GUNS = ['pistol', 'smg', 'rifle', 'shotgun', 'mg', 'sniper', 'bounce'];
-  function buildLoadout(preferred) {
-    var W = g('WEAPONS') || {}, out = [];
-    for (var i = 0; i < ALL_GUNS.length; i++) {
-      if (W[ALL_GUNS[i]] && W[ALL_GUNS[i]].kind !== 'melee') out.push(ALL_GUNS[i]);
+  var MAX_LOADOUT = 2;
+  function buildLoadout(preferred, preset) {
+    var W = g('WEAPONS') || {}, out = [], src = null;
+    if (preset && preset.length) src = preset;
+    else {
+      var p = g('player');
+      if (p && p.bar) src = p.bar.filter(function (x) { return !!x; });
+    }
+    if (!src) src = ['rifle', 'pistol'];
+    for (var i = 0; i < src.length && out.length < MAX_LOADOUT; i++) {
+      var k = src[i];
+      if (W[k] && W[k].kind !== 'melee' && out.indexOf(k) < 0) out.push(k);
+    }
+    if (!out.length) {
+      for (var j = 0; j < ALL_GUNS.length && out.length < 1; j++) {
+        if (W[ALL_GUNS[j]] && W[ALL_GUNS[j]].kind !== 'melee') out.push(ALL_GUNS[j]);
+      }
     }
     if (!out.length) out = ['rifle'];
     var idx = preferred ? out.indexOf(preferred) : -1;
@@ -1314,8 +1331,11 @@
   function selectWeapon(i) {
     if (T.paused || T.reloadT > 0 || T.inspecting > 0 || T.classicInspect > 0) return;
     if (!T.loadout.length || i < 0 || i >= T.loadout.length || i === T.slot) return;
+    T.magCache[T.weapon] = { ammo: T.ammo, reserve: T.reserve };   // 收起的枪记住自己的弹药
     T.slot = i; T.weapon = T.loadout[i];
-    T.ammo = weaponDef().mag; T.reserve = 180;   // 切枪重置弹匣与备弹
+    var c = T.magCache[T.weapon];
+    if (c) { T.ammo = c.ammo; T.reserve = c.reserve; }
+    else { T.ammo = weaponDef().mag; T.reserve = 180; }
     T.reloadT = 0; T.reloadTotal = 0; T.fireT = 0; T.ads = false; T.recoil = 0;
     T.weaponTip = weaponDef().name + ' 已装备'; T.weaponTipT = 1300;
     T.canted = false; T.cantedT = 0;   // 新枪不一定装了镭射
@@ -1818,15 +1838,25 @@
     T.camera.rotateX((T.kick * recC.cam + T.recoil * 0.006) * (1 - modStat('stab') / 200));
     T.camera.rotateY(T.kickSide * 0.16);   // 水平随机偏转也带一点镜头甩动
 
-    // 开镜速度属性决定过渡快慢；倍镜倍率决定 ADS 视角；侧瞄略微收窄视野
-    var adsK = Math.min(1, dt / (90 / modMul('ads', 100)));
-    T.adsBlend += ((T.ads ? 1 : 0) - T.adsBlend) * adsK;
+    // ===== 开镜速度（本轮提速）=====
+    // 基准时间常数由 90ms 降到 40ms；倍镜倍率越高再额外加速（4× 1.6×、8× 2.4×）。
+    // 配件「开镜速度」属性仍生效，但影响幅度收在 0.82~1.25：8 倍镜自带 -22 开镜惩罚
+    // （叠满后会被 clamp 到 -40），不设下限的话高倍镜再怎么加速都会被拖回慢速。
+    // 用 1-exp(-dt/τ) 而不是 dt/τ：不同帧率下收敛速度一致，也避免 dt 抖动造成快慢不一。
     var zoom = Math.max(1, (T.stats && T.stats.zoom) || 1);
+    var adsAttr = clamp(1 + modStat('ads') / 100, 0.82, 1.25);
+    var zoomAccel = 1 + Math.min(1.4, (zoom - 1) * 0.20);
+    var adsTau = Math.max(8, 40 / adsAttr / zoomAccel);
+    T.adsTau = +adsTau.toFixed(2);      // 暴露给 _debug.state()，便于回归验证开镜速度
+    var adsK = 1 - Math.exp(-dt / adsTau);
+    T.adsBlend += ((T.ads ? 1 : 0) - T.adsBlend) * adsK;
     // 倍镜倍率直接决定开镜视野：以 60° 为基准除以倍率，8 倍镜 ≈ 8° 视野（约 8 倍放大）；
     // 机械瞄具 / 红点等 1 倍镜仍保持原来的 46° 机瞄视野。
     var adsFov = clamp(60 / zoom, 8, 46);
     var targetFov = 72 + (adsFov - 72) * T.adsBlend + (66 - 72) * T.cantedT;
-    T.camera.fov += (targetFov - T.camera.fov) * adsK;
+    // FOV 再单独提速：高倍镜的 72°→8° 跨度极大，跟 adsBlend 同速会显得「镜头还没到位」
+    var fovK = 1 - Math.exp(-dt / Math.max(6, adsTau * 0.68));
+    T.camera.fov += (targetFov - T.camera.fov) * fovK;
     T.camera.updateProjectionMatrix();
 
     // 视图模型位置基准：第一人称持枪更居中靠下；越肩在右下
@@ -1907,8 +1937,11 @@
     T.viewGun.visible = T.firstPerson || T.ads || T.adsBlend > 0.35 ||
                         T.inspecting > 0 || T.classicInspect > 0 || T.reloadT > 0;
     T.viewGun.rotation.set(rx, ry, rz);
+    // 抬枪贴镜同样提速：开镜 / 收镜用 24ms，平时保留 70ms 的自然摆动；
+    // 后坐回弹仍是 28ms。与 adsK 一致用指数收敛，帧率无关。
+    var gunPosTau = T.kick > 0.02 ? 28 : ((T.ads || T.adsBlend > 0.04) ? 24 : 70);
     T.viewGun.position.lerp(new THREE.Vector3(gx, gy, gz),
-                            Math.min(1, dt / (T.kick > 0.02 ? 28 : 70)));
+                            1 - Math.exp(-dt / gunPosTau));
 
     // ===== 换弹时弹匣真的退出再插回，左手跟着去摸弹匣 =====
     var ud = T.viewGun.userData;
@@ -2104,7 +2137,7 @@
     txt('击杀 ' + T.killCount + '   ·   存活 ' + (T.elapsed / 1000).toFixed(1) + ' 秒',
         VW / 2, 250, '#e8dcb0', 17, 'center');
     var defs = [
-      ['再来一局', function () { start(T.weapon); }],
+      ['再来一局', function () { start(T.weapon, T.loadout); }],
       ['退出到大厅', function () { autoExit(); }]
     ];
     T.deathBtns = [];
@@ -2293,14 +2326,19 @@
     txt((w.name || T.weapon), VW - 20, VH - 58, '#e8e0c0', 15, 'right');
     txt(magCount() + ' / ' + reserveCount(), VW - 20, VH - 34, magCount() > 0 ? '#f0e0a0' : '#d0523c', 26, 'right');
 
-    // 武器栏（右下）：当前枪高亮 + 总数/切换提示（枪多时不逐个列出，避免溢出）
+    // 出击配装（右下）：最多 2 把，两把都列出来、当前枪高亮
     if (T.loadout.length) {
-      var curName = (g('WEAPONS') && g('WEAPONS')[T.weapon]) ? g('WEAPONS')[T.weapon].name : T.weapon;
-      var barLabel = '[' + (T.slot + 1) + '/' + T.loadout.length + '] ' + curName + '  · 滚轮/数字键换枪';
+      var W2 = g('WEAPONS') || {};
+      var nm = function (k) { return W2[k] ? W2[k].name : k; };
+      var line = '出击配装 ' + T.loadout.length + '/2  ·  ';
+      for (var li = 0; li < T.loadout.length; li++) {
+        line += (li === T.slot ? '【' : '') + (li + 1) + ' ' + nm(T.loadout[li]) + (li === T.slot ? '】' : '') + '  ';
+      }
+      line += '· 1/2 或滚轮换枪';
       ctx.font = '12px "Microsoft YaHei",sans-serif';
-      var blw = ctx.measureText(barLabel).width + 16;
+      var blw = ctx.measureText(line).width + 16;
       rr(VW - 20 - blw, VH - 86, blw, 20, 'rgba(160,110,40,0.78)');
-      txt(barLabel, VW - 28, VH - 72, '#fff0c0', 12, 'right');
+      txt(line, VW - 28, VH - 72, '#fff0c0', 12, 'right');
     }
     if (T.stats) {
       txt('开镜 ' + modStat('ads') + ' · 稳定 ' + modStat('stab') + ' · 据枪 ' + modStat('hold') +
@@ -2379,7 +2417,7 @@
         ['继续游戏', function () { resume(); }],
         ['选择武器（当前：' + ((g('WEAPONS') && g('WEAPONS')[T.weapon]) ? g('WEAPONS')[T.weapon].name : T.weapon) + '）', function () { T.pauseSub = 'weapon'; }],
         ['切换视角（' + (T.firstPerson ? '第一人称' : '越肩') + '）', function () { toggleView(); }],
-        ['重新开始', function () { start(T.weapon); }],
+        ['重新开始', function () { start(T.weapon, T.loadout); }],
         ['退出到大厅', function () { stop(); if (g('exitTPS')) g('exitTPS')(); }]
       ];
     }
@@ -2609,7 +2647,7 @@
         reticle: (function () { var r = reticleScreen(); return [Math.round(r.x), Math.round(r.y), Math.round(r.r)]; })(),
         reticleRaw: (function () { var r = reticleScreen(); return [Math.round(r.rawX), Math.round(r.rawY)]; })(),
         rec: (function () { var c = gunRec(); return { k: c.k, rise: c.rise, rec: c.rec, flash: c.flash }; })(),
-        ads: T.ads, adsBlend: +T.adsBlend.toFixed(3),
+        ads: T.ads, adsBlend: +T.adsBlend.toFixed(3), adsTau: T.adsTau || 0,
         hip: { pct: T.hipPct, tier: T.hipTier, name: HIP_TIERS[T.hipTier].n,
                dist: +T.hipDist.toFixed(1), mul: +hipSpreadMul(T.hipTier).toFixed(3),
                muls: [0, 1, 2].map(function (t) { return +hipSpreadMul(t).toFixed(3); }),
