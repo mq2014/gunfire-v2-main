@@ -1080,8 +1080,8 @@ function hurtEnemy(e, dmg, raw) {
     stats.kills++;
     corpses.push({ x: e.x, y: e.y, face: e.face, helm: e.t.helm, t: 0 });
     for (var i = 0; i < 8; i++) puff(e.x + 9, e.y + 18, 1, '#a04030', 2);
-    // 每名敌人被击杀必掉一个补给包：靠近即可拾取，回复 50 发备弹 + 10 点生命
-    drops.push({ type: 'ammo', ammo: 50, hp: 10, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
+    // 每名敌人被击杀必掉一个补给包：靠近即可拾取，回复 50 发备弹 + 50 点生命
+    drops.push({ type: 'ammo', ammo: 50, hp: 50, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
     if (Math.random() < 0.4) drops.push({ type: 'gun', gun: e.t.drop, mag: WEAPONS[e.t.drop].mag, x: e.x, y: e.y + 20, w: 26, h: 12, t: 0, vy: 0 });
     if (Math.random() < 0.25) drops.push({ type: 'gren', x: e.x + 4, y: e.y + 20, w: 12, h: 12, t: 0, vy: 0 });
     if (!funMode && Math.random() < 0.85) drops.push({ type: 'coin', val: Math.max(2, Math.floor(e.t.hp / 30)), x: e.x + 4, y: e.y + 20, w: 10, h: 10, t: 0, vy: 0 });
@@ -1094,8 +1094,8 @@ function killEnemy(e) {
   stats.kills++;
   corpses.push({ x: e.x, y: e.y, face: e.face, helm: e.t.helm, t: 0 });
   for (var i = 0; i < 8; i++) puff(e.x + 9, e.y + 18, 1, '#a04030', 2);
-  // 每名敌人被击杀必掉一个子弹包：靠近即可拾取，回复 50 发备弹
-  drops.push({ type: 'ammo', ammo: 50, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
+  // 每名敌人被击杀必掉一个补给包：靠近即可拾取，回复 50 发备弹 + 50 点生命
+  drops.push({ type: 'ammo', ammo: 50, hp: 50, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
   if (Math.random() < 0.4) drops.push({ type: 'gun', gun: e.t.drop, mag: WEAPONS[e.t.drop].mag, x: e.x, y: e.y + 20, w: 26, h: 12, t: 0, vy: 0 });
   if (Math.random() < 0.25) drops.push({ type: 'gren', x: e.x + 4, y: e.y + 20, w: 12, h: 12, t: 0, vy: 0 });
   if (!funMode && Math.random() < 0.85) drops.push({ type: 'coin', val: Math.max(2, Math.floor(e.t.hp / 30)), x: e.x + 4, y: e.y + 20, w: 10, h: 10, t: 0, vy: 0 });
@@ -1264,7 +1264,7 @@ function tryPickup() {
       if (d.type === 'ammo') {
         player.reserve += (d.ammo || 50);
         var bh0 = player.hp, mh0 = player.maxHp || 1000;
-        player.hp = Math.min(mh0, bh0 + (d.hp || 10));
+        player.hp = Math.min(mh0, bh0 + (d.hp || 50));
         bannerText = '补给包  +' + (d.ammo || 50) + ' 发 · 生命 +' + Math.round(player.hp - bh0);
         bannerT = 1500; drops.splice(i, 1); SFX.pick(); return;
       }
@@ -2325,7 +2325,7 @@ function stepDrops(dt) {
         if (d.type === 'ammo') {
           player.reserve += (d.ammo || 50);
           var bh1 = player.hp, mh1 = player.maxHp || 1000;
-          player.hp = Math.min(mh1, bh1 + (d.hp || 10));
+          player.hp = Math.min(mh1, bh1 + (d.hp || 50));
           bannerText = '补给包  +' + (d.ammo || 50) + ' 发 · 生命 +' + Math.round(player.hp - bh1);
           bannerT = 1500; drops.splice(i, 1); SFX.pick();
         }
@@ -2706,7 +2706,7 @@ function drawWorldInfo() {
     if (dx < -60 || dx > VW + 60) continue;
     if (d.type === 'ammo') {
       txt('+' + (d.ammo || 50), dx + 7, d.y - 4, '#ffd479', 11, 'center');
-      txt('子弹包 +' + (d.hp || 10) + 'HP', dx + 7, d.y + 23, '#e8e0c0', 9, 'center');
+      txt('子弹包 +' + (d.hp || 50) + 'HP', dx + 7, d.y + 23, '#e8e0c0', 9, 'center');
     } else if (d.type === 'coin') {
       txt(String(d.val), dx + 5, d.y + 8, '#7a4a00', 9, 'center');
     } else if (d.type === 'card') {
@@ -4226,7 +4226,7 @@ var MANUAL_PAGES = [
     '越肩常态只显示 3D 人物（枪握在人物手上），镜头前不再挂一把怼脸的枪；开镜 / 侧瞄 / 检视 / 换弹才贴镜显示',
     'V 快速检视、J 经典检视（左→右→拉枪栓）；ESC 暂停并显示鼠标',
     '集装箱、木箱均为实体，撞上贴墙滑行；地面与远景无限延展可一直走',
-    '击杀必掉补给包，靠近自动拾取备弹 +50 且生命 +10；生命归零弹出结算并可退出'
+    '击杀必掉补给包，靠近自动拾取备弹 +50 且生命 +50；生命归零弹出结算并可退出'
   ]},
   { t: '第 5 页 · 模式与社交', lines: [
     '战役：多关卡推进，向东坚守旗杆 10 秒，攀爬绳梯登机撤离',

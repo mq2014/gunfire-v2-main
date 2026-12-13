@@ -1020,7 +1020,7 @@
     T.enemies.length = 0;
   }
 
-  /* ---------- 击杀掉落：补给包（靠近自动拾取，+50 发备弹 / +10 生命） ---------- */
+  /* ---------- 击杀掉落：补给包（靠近自动拾取，+50 发备弹 / +50 生命） ---------- */
   function spawnAmmoPickup(x, z) {
     var grp = new THREE.Group();
     box(0.42, 0.26, 0.30, mat('#8a6a2c', 0.62, 0.35), 0, 0.16, 0, grp);
@@ -1035,7 +1035,7 @@
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.04; grp.add(ring);
     grp.position.set(x, 0, z);
     T.scene.add(grp);
-    T.pickups.push({ mesh: grp, x: x, z: z, ammo: 50, hp: 10, life: 45000, phase: rnd() * 6.28 });
+    T.pickups.push({ mesh: grp, x: x, z: z, ammo: 50, hp: 50, life: 45000, phase: rnd() * 6.28 });
   }
 
   // 补给回血：优先写回主状态 player.hp，同时同步 TPS 内部血量，返回实际回复量
@@ -1064,7 +1064,7 @@
       var dx = p.x - T.player.x, dz = p.z - T.player.z;
       if (dx * dx + dz * dz < 3.24) {          // 1.8m 内自动拾取
         T.reserve += (p.ammo || 50);            // addReserve() 是换弹扣减，这里必须直接增加
-        var healed = healFromPickup(p.hp || 10);
+        var healed = healFromPickup(p.hp || 50);
         T.weaponTip = '补给包  +' + (p.ammo || 50) + ' 发 · 生命 +' + healed;
         T.weaponTipT = 1600;
         if (g('SFX') && g('SFX').pick) g('SFX').pick();
@@ -1632,7 +1632,7 @@
       e.hitT = 320; e.flashKill = true;
       T.hitMark = 320; T.hitKill = 520; T.hitDmgKill = true;
       spawnBlood(point, 2.6, true);                          // 击杀：整组反馈转红
-      spawnAmmoPickup(e.mesh.position.x, e.mesh.position.z);   // 每名敌人必掉一个补给包（+50 发 / +10 生命）
+      spawnAmmoPickup(e.mesh.position.x, e.mesh.position.z);   // 每名敌人必掉一个补给包（+50 发 / +50 生命）
       if (g('SFX') && g('SFX').die) g('SFX').die();
       var p = g('player'); if (p) p.coins += 2;
     }
