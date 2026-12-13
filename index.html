@@ -1040,8 +1040,8 @@ function hurtEnemy(e, dmg, raw) {
     stats.kills++;
     corpses.push({ x: e.x, y: e.y, face: e.face, helm: e.t.helm, t: 0 });
     for (var i = 0; i < 8; i++) puff(e.x + 9, e.y + 18, 1, '#a04030', 2);
-    // 每名敌人被击杀必掉一个子弹包：靠近即可拾取，回复 50 发备弹
-    drops.push({ type: 'ammo', ammo: 50, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
+    // 每名敌人被击杀必掉一个补给包：靠近即可拾取，回复 50 发备弹 + 10 点生命
+    drops.push({ type: 'ammo', ammo: 50, hp: 10, x: e.x + 6, y: e.y + 20, w: 14, h: 12, t: 0, vy: 0 });
     if (Math.random() < 0.4) drops.push({ type: 'gun', gun: e.t.drop, mag: WEAPONS[e.t.drop].mag, x: e.x, y: e.y + 20, w: 26, h: 12, t: 0, vy: 0 });
     if (Math.random() < 0.25) drops.push({ type: 'gren', x: e.x + 4, y: e.y + 20, w: 12, h: 12, t: 0, vy: 0 });
     if (!funMode && Math.random() < 0.85) drops.push({ type: 'coin', val: Math.max(2, Math.floor(e.t.hp / 30)), x: e.x + 4, y: e.y + 20, w: 10, h: 10, t: 0, vy: 0 });
@@ -1221,7 +1221,13 @@ function tryPickup() {
     var d = drops[i];
     if (Math.abs((d.x + d.w / 2) - (player.x + player.w / 2)) < 24 && Math.abs((d.y + d.h / 2) - (player.y + player.h / 2)) < 30) {
       if (d.type === 'gren') { if (player.grens < GREN_CAP) { player.grens++; player.lootedValue += SHOP_PRICES.grenade; } drops.splice(i, 1); SFX.pick(); return; }
-      if (d.type === 'ammo') { player.reserve += (d.ammo || 50); var hh = Math.min(50, player.maxHp - player.hp); player.hp += hh; bannerText = '子弹包  +' + (d.ammo || 50) + ' 发  +' + hh + ' 血'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); return; }
+      if (d.type === 'ammo') {
+        player.reserve += (d.ammo || 50);
+        var bh0 = player.hp, mh0 = player.maxHp || 1000;
+        player.hp = Math.min(mh0, bh0 + (d.hp || 10));
+        bannerText = '补给包  +' + (d.ammo || 50) + ' 发 · 生命 +' + Math.round(player.hp - bh0);
+        bannerT = 1500; drops.splice(i, 1); SFX.pick(); return;
+      }
       if (d.type === 'gun') {
         var gk = d.gun;
         if (ownsGun(gk)) {
@@ -2276,7 +2282,13 @@ function stepDrops(dt) {
     else if (player && !player.dead) {
       var near = Math.abs((d.x + d.w / 2) - (player.x + player.w / 2)) < 22 && Math.abs((d.y + d.h / 2) - (player.y + player.h / 2)) < 30;
       if (near) {
-        if (d.type === 'ammo') { player.reserve += (d.ammo || 50); var hh = Math.min(50, player.maxHp - player.hp); player.hp += hh; bannerText = '子弹包  +' + (d.ammo || 50) + ' 发  +' + hh + ' 血'; bannerT = 1500; drops.splice(i, 1); SFX.pick(); }
+        if (d.type === 'ammo') {
+          player.reserve += (d.ammo || 50);
+          var bh1 = player.hp, mh1 = player.maxHp || 1000;
+          player.hp = Math.min(mh1, bh1 + (d.hp || 10));
+          bannerText = '补给包  +' + (d.ammo || 50) + ' 发 · 生命 +' + Math.round(player.hp - bh1);
+          bannerT = 1500; drops.splice(i, 1); SFX.pick();
+        }
         else if (d.type === 'coin') { player.coins += d.val; player.lootedValue += d.val; drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'card') { player.cards[d.lv].push(CARD_DURA); player.lootedValue += (CARD_PRICES[d.lv] || 0); drops.splice(i, 1); SFX.pick(); }
         else if (d.type === 'sell') { player.sell[d.lv] = (player.sell[d.lv] || 0) + 1; player.lootedValue += sellVal(d.lv); drops.splice(i, 1); SFX.pick(); }
@@ -2654,7 +2666,7 @@ function drawWorldInfo() {
     if (dx < -60 || dx > VW + 60) continue;
     if (d.type === 'ammo') {
       txt('+' + (d.ammo || 50), dx + 7, d.y - 4, '#ffd479', 11, 'center');
-      txt('子弹包', dx + 7, d.y + 23, '#e0b060', 9, 'center');
+      txt('子弹包 +' + (d.hp || 10) + 'HP', dx + 7, d.y + 23, '#e8e0c0', 9, 'center');
     } else if (d.type === 'coin') {
       txt(String(d.val), dx + 5, d.y + 8, '#7a4a00', 9, 'center');
     } else if (d.type === 'card') {
@@ -4071,7 +4083,9 @@ var MANUAL_PAGES = [
     '手雷固定爆炸范围，伤害随距爆心越远越低，范围内敌人可击杀',
     'C4：按 T 安放，按 C 引爆，范围内敌人直接死亡',
     '护甲可优先吸收子弹：一级 5 / 二级 10 / 三级 20 发',
-    '刀：无枪时自动持刀，贴脸每秒挥一次，造成 1/3 敌血'
+    '刀：无枪时自动持刀，贴脸每秒挥一次，造成 1/3 敌血',
+    'TPS 三段部位伤害：爆头 ×3 最高、躯干 ×1 中等、四肢 ×0.45 最低',
+    '打中人反馈为白色（爆头 8 根杠挤在一起、躯干 / 四肢 4 根杠），击杀整组变红'
   ]},
   { t: '第 3 页 · 装备与经济', lines: [
     '进入战役先到商城：买枪 / 弹药 / 血包 / 手雷 / 胸挂 / 护甲 / C4',
@@ -4087,9 +4101,10 @@ var MANUAL_PAGES = [
     '鼠标 360° 无死角旋转，停即停无惯性；俯仰不设上限，画面可连续翻转',
     '右键开镜（镜筒在枪上方、镜片透明），左键开火，R 换弹有完整动作',
     '开火枪口上抬，7 把枪后坐各不相同；数字键 1-7 或滚轮换枪',
+    '越肩常态只显示 3D 人物（枪握在人物手上），镜头前不再挂一把怼脸的枪；开镜 / 侧瞄 / 检视 / 换弹才贴镜显示',
     'V 快速检视、J 经典检视（左→右→拉枪栓）；ESC 暂停并显示鼠标',
     '集装箱、木箱均为实体，撞上贴墙滑行；地面与远景无限延展可一直走',
-    '击杀必掉子弹包，靠近自动拾取备弹 +50；生命归零弹出结算并可退出'
+    '击杀必掉补给包，靠近自动拾取备弹 +50 且生命 +10；生命归零弹出结算并可退出'
   ]},
   { t: '第 5 页 · 模式与社交', lines: [
     '战役：多关卡推进，向东坚守旗杆 10 秒，攀爬绳梯登机撤离',
@@ -4109,9 +4124,10 @@ var MANUAL_PAGES = [
     '腰射精度出厂一律不满、堆满配件也封顶 88%；准心会随目标距离张开并显示「腰射 xx% · 近/中/远距」',
     '直接腰射按距离分近(≤12m) / 中(12–26m) / 远(>26m) 三步散布，远距基本打不中人，请开镜或用 X 侧瞄',
     '据枪稳定性越高，X 侧瞄时镭射点晃动越小；开镜倍率、后坐、散布、换弹时长实时生效',
-    '倍镜改开镜倍率与镜筒大小，增高架抬高镜筒；枪托 / 枪管 / 握把 / 镭射各有独立 3D 模型',
+    '配件同步到人物手上的 3D 枪：装 8 倍镜进图就是大物镜长镜筒，开镜视野按倍率缩到约 8°（约 8 倍放大）',
+    '枪托 / 枪管 / 前后握把 / 增高架 / 镭射也各有独立 3D 模型，切枪或改枪后立即重建',
     '镭射槽装上任意镭射后，进 3D 战术行动按 X 侧瞄：枪身倾斜，射出镭射光束与命中点',
-    '侧瞄时镭射方向即弹道，屏幕中央显示镭射点；右键开镜或再按 X 恢复常规据枪',
+    '侧瞄时镭射方向即弹道，屏幕中央只保留一个中心红点（外圈已去掉）；右键开镜或再按 X 恢复常规据枪',
     '未装镭射按 X 会提示先去枪箱装备；换弹 / 检视期间不能切换侧瞄',
     '火箭筒与超强火箭筒已彻底删除；TPS 现有 7 把枪'
   ]}

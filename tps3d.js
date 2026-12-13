@@ -48,6 +48,7 @@
     mats: {}, sceneObjs: [],
     obstacles: [], obstaclesOn: true, backdrop: null, ground: null, groundTile: 160 / 26,   // 无限场地 + 实体碰撞
     hitMark: 0, hitKill: 0, hitDmg: 0, hitDmgT: 0, killCount: 0, elapsed: 0,
+    hitPart: 'body', hitBars: 4, hitDmgKill: false,   // 本次命中部位 / hitmarker 杠数（头 8 根，其余 4 根）
     bloods: [], bloodGeo: null,
     pointerLocked: false, lockWanted: false, blurred: false,
     // 指针锁定失败处理：连续被拒说明当前环境（内嵌预览/无头浏览器）不支持锁定
@@ -258,6 +259,7 @@
     T.stats = f ? f(T.weapon) : defaultStats();
     T.parts = T.stats.parts || {};
     if (T.viewGun) applyModVisuals();
+    applyWorldGun();          // 枪箱配件同步到第三人称人物手上的那把枪
   }
   function modStat(k) { return (T.stats || defaultStats())[k] || 0; }
   function modMul(k, base) { return 1 + modStat(k) / base; }
@@ -336,13 +338,31 @@
     T.weaponTipT = 1300;
     if (g('SFX') && g('SFX').pick) g('SFX').pick();
   }
+  // 世界空间镭射：光束挂在 scene 下，起点是人物手上枪的镭射模块，终点是真实命中点。
+  // 第三人称侧瞄不再显示怼脸的视图枪，光束仍要「从枪上射出去」。
+  function ensureWorldLaser() {
+    if (T.worldLaser || !T.scene) return;
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+    var beam = new THREE.Line(g, new THREE.LineBasicMaterial({
+      color: '#ff3b30', transparent: true, opacity: 0.9, depthTest: false
+    }));
+    beam.frustumCulled = false; beam.visible = false; T.scene.add(beam);
+    var dot = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8),
+      new THREE.MeshBasicMaterial({ color: '#ff3b30', depthTest: false }));
+    dot.visible = false; T.scene.add(dot);
+    T.worldLaser = { beam: beam, dot: dot };
+  }
   // 每帧把镭射光束从枪侧镭射模块连到真实命中点（敌人 / 掩体 / 地面）
   function updateLaser() {
     var ud = T.viewGun && T.viewGun.userData;
     if (!ud || !ud.laserBeam) return;
     var on = T.canted && modStat('laser') > 0 && !T.paused && !T.dead;
+    var worldOn = on && !!T.bodyMesh && T.bodyMesh.visible && !T.firstPerson;
     ud.laserBeam.visible = on; ud.laserDot.visible = on;
     if (ud.modParts && ud.modParts.laser) ud.modParts.laser.visible = modStat('laser') > 0;
+    ensureWorldLaser();
+    T.worldLaser.beam.visible = worldOn; T.worldLaser.dot.visible = worldOn;
     if (!on) { T.laserHit = null; return; }
     var dir = laserAimDir();
     var origin = new THREE.Vector3(); T.camera.getWorldPosition(origin);
@@ -361,6 +381,7 @@
     }
     T.laserHit = [ +end.x.toFixed(2), +end.y.toFixed(2), +end.z.toFixed(2) ];
     T.camera.updateMatrixWorld(true);
+    // 视图枪局部光束：视图枪隐藏时仅保留状态，供调试与回归脚本读取
     var local = T.viewGun.worldToLocal(end.clone());
     var start = ud.laserOrigin.position;
     var pos = ud.laserBeam.geometry.attributes.position;
@@ -368,6 +389,18 @@
     pos.setXYZ(1, local.x, local.y, local.z);
     pos.needsUpdate = true;
     ud.laserDot.position.copy(local);
+    // 可见的世界光束：从人物手上的镭射模块射向命中点
+    if (worldOn) {
+      var wg = T.bodyMesh.userData.worldGun;
+      T.bodyMesh.updateMatrixWorld(true);
+      var src = (wg && (wg.userData.laserOrigin || wg.userData.muzzle)) || T.camera;
+      var startW = new THREE.Vector3(); src.getWorldPosition(startW);
+      var wp = T.worldLaser.beam.geometry.attributes.position;
+      wp.setXYZ(0, startW.x, startW.y, startW.z);
+      wp.setXYZ(1, end.x, end.y, end.z);
+      wp.needsUpdate = true;
+      T.worldLaser.dot.position.copy(end);
+    }
   }
   function noiseTex(base, seed, kind) {
     var c = document.createElement('canvas'); c.width = c.height = 128;
@@ -438,8 +471,8 @@
     T.camera.add(T.viewGun);
     T.scene.add(T.camera);
 
-    // 玩家身体（越肩视角能看到背影）
-    T.bodyMesh = makeSoldier('#7a8258');
+    // 玩家身体（越肩视角能看到背影；手上那把枪按枪箱配件建模）
+    T.bodyMesh = makeSoldier('#7a8258', true);
     T.scene.add(T.bodyMesh);
 
     T.ready = true;
@@ -533,7 +566,7 @@
   }
 
   /* ---------- 写实士兵（敌人） ---------- */
-  function makeSoldier(col) {
+  function makeSoldier(col, isPlayer) {
     var grp = new THREE.Group();
     var cloth = mat(col || '#6f7a4a', 0.92);
     var vest = mat('#3c4530', 0.9);
@@ -545,6 +578,7 @@
 
     var legL = new THREE.Group(), legR = new THREE.Group();
     legL.position.set(-0.16, 0.62, 0); legR.position.set(0.16, 0.62, 0); grp.add(legL, legR);
+    legL.userData.part = 'limb'; legR.userData.part = 'limb';   // 腿 = 四肢（最低伤害）
     box(0.22, 0.62, 0.26, cloth, 0, -0.31, 0, legL);
     box(0.22, 0.62, 0.26, cloth, 0, -0.31, 0, legR);
     box(0.26, 0.14, 0.36, boot, 0, -0.66, 0.05, legL);
@@ -559,6 +593,7 @@
 
     var armL = new THREE.Group(), armR = new THREE.Group();
     armL.position.set(-0.35, 1.24, 0.04); armR.position.set(0.35, 1.24, 0.04); grp.add(armL, armR);
+    armL.userData.part = 'limb'; armR.userData.part = 'limb';   // 手臂 = 四肢
     box(0.18, 0.4, 0.2, cloth, 0, -0.2, 0, armL);
     box(0.18, 0.4, 0.2, cloth, 0, -0.2, 0, armR);
     box(0.2, 0.14, 0.22, dark, 0, -0.42, 0.06, armL);
@@ -568,31 +603,185 @@
     headBox.userData.part = 'head';
     var helmet = new THREE.Mesh(new THREE.SphereGeometry(0.27, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6), helm);
     helmet.position.set(0, 1.78, 0.02); helmet.castShadow = true; helmet.userData.part = 'head'; grp.add(helmet);
-    box(0.44, 0.06, 0.42, dark, 0, 1.68, 0.06, grp);
-    box(0.42, 0.12, 0.06, mat('#1e2a2c', 0.3, 0.35), 0, 1.62, 0.24, grp);
+    box(0.44, 0.06, 0.42, dark, 0, 1.68, 0.06, grp).userData.part = 'head';
+    box(0.42, 0.12, 0.06, mat('#1e2a2c', 0.3, 0.35), 0, 1.62, 0.24, grp).userData.part = 'head';
 
-    var gunPivot = new THREE.Group(); gunPivot.position.set(0, 1.34, 0.38); grp.add(gunPivot);
-    box(0.82, 0.16, 0.15, metal, 0.35, 0, 0, gunPivot);
-    box(0.28, 0.06, 0.07, metal, 0.82, 0.02, 0, gunPivot);
-    box(0.14, 0.22, 0.11, dark, 0.3, -0.16, 0, gunPivot);
+    var gunPivot = new THREE.Group(); gunPivot.position.set(0, 1.26, 0.38); grp.add(gunPivot);
+    gunPivot.userData.part = 'limb';
+    var worldGun = null;
+    if (isPlayer) {
+      // 玩家：越肩第三人称看到的唯一一把枪，就长在人物手上（枪箱配件同步到这把枪）
+      gunPivot.rotation.y = 0.26;                 // 枪口略朝人物前方，从右肩看能看清枪身侧面与配件
+      worldGun = makeWorldGun();
+      gunPivot.add(worldGun);
+    } else {
+      box(0.82, 0.16, 0.15, metal, 0.35, 0, 0, gunPivot);
+      box(0.28, 0.06, 0.07, metal, 0.82, 0.02, 0, gunPivot);
+      box(0.14, 0.22, 0.11, dark, 0.3, -0.16, 0, gunPivot);
+    }
 
-    // 命中盒：略大于模型本体，保证瞄准射击能稳定判定；不写颜色不写深度，画面不可见
+    // 三段部位命中盒：躯干（中等）/ 头（最高）/ 四肢（最低）
+    // 不写颜色不写深度，画面不可见；躯干盒顶端止于颈部 1.40，避免抢掉爆头判定
     var hitMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-    // 命中盒只包躯干与腿，头部留给头盔/头部模型，便于识别爆头
-    var hitbox = new THREE.Mesh(new THREE.BoxGeometry(1.12, 1.5, 0.92), hitMat);
-    hitbox.position.set(0, 0.75, 0);
-    hitbox.userData.part = 'body';
-    grp.add(hitbox);
+    var torsoHit = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.66, 0.54), hitMat);
+    torsoHit.position.set(0, 1.07, 0); torsoHit.userData.part = 'body'; grp.add(torsoHit);
+    var headHit = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.50), hitMat);
+    headHit.position.set(0, 1.63, 0.02); headHit.userData.part = 'head'; grp.add(headHit);
+    for (var si = -1; si <= 1; si += 2) {
+      var legHit = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.72, 0.50), hitMat);
+      legHit.position.set(si * 0.17, 0.36, 0); legHit.userData.part = 'limb'; grp.add(legHit);
+      // 手臂盒前缘比躯干盒更靠前，正面射击能稳定打到四肢
+      var armHit = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.60, 0.52), hitMat);
+      armHit.position.set(si * 0.44, 1.10, 0.10); armHit.userData.part = 'limb'; grp.add(armHit);
+    }
 
     var flashMats = [];
     grp.traverse(function (o) {
       if (o.isMesh && o.material && o.material.isMeshStandardMaterial && flashMats.indexOf(o.material) < 0) flashMats.push(o.material);
     });
     grp.userData = {
+      part: 'body',   // 兜底：未单独标记的模型部件一律算躯干
       cloth: cloth, helm: helm, legL: legL, legR: legR, gunPivot: gunPivot,
-      armL: armL, armR: armR, flashMats: flashMats
+      armL: armL, armR: armR, flashMats: flashMats,
+      isPlayer: !!isPlayer, worldGun: worldGun
     };
     return grp;
+  }
+
+  /* ---------- 第三人称人物手上的枪：7 个改枪位都要看得见 ----------
+   * 越肩视角常态只显示 3D 人物，不再往镜头前挂一把怼脸的手持枪，
+   * 所以枪箱里换的倍镜 / 枪管 / 后托 / 握把 / 增高架 / 镭射必须落到这把枪上。
+   * 装 8 倍镜进图就是一支又长又粗的大物镜瞄准镜，开镜也按 8 倍缩视野。 */
+  function makeWorldGun() {
+    var grp = new THREE.Group();
+    var cfg = GUN_CFG[T.weapon] || GUN_CFG.rifle;
+    var S = T.stats || defaultStats(), P = T.parts || {};
+    var part = function (k) { return P[k] || { m: 0, a: {} }; };
+    var metal = mat(cfg.body || '#26292d', 0.5, 0.6);
+    var dark = mat('#191d20', 0.85, 0.15);
+    var wood = mat('#5a3b22', 0.85, 0.05);
+    var glassMat = new THREE.MeshBasicMaterial({
+      color: '#8fc4cc', transparent: true, opacity: 0.38, side: THREE.DoubleSide
+    });
+
+    // 主轴沿 +X：机匣居中、枪管向前、枪托向后，越肩视角能看清整枪侧面
+    var recvL = 0.30 + cfg.recv[2] * 0.10;
+    box(recvL, 0.13, 0.12, metal, 0.12, 0, 0, grp);
+    box(recvL * 0.6, 0.06, 0.13, dark, 0.12, 0.085, 0, grp);
+
+    // 枪管：长度 / 粗细按枪型 + 枪管配件变化
+    var bar = part('barrel'), bm = bar.m || 0;
+    var barLen = 0.24 + (cfg.barrel ? cfg.barrel[1] : 0.5) * 0.34 + [0, -0.10, 0.12, 0.06, 0.02, 0.09][bm];
+    var barR = (cfg.barrel ? cfg.barrel[0] : 0.07) * 0.85 + (bm === 5 ? 0.02 : 0);
+    var barX = 0.12 + recvL / 2 + barLen / 2;
+    cyl(barR, barR, barLen, mat(bar.c || '#2a2e32', 0.45, 0.7), barX, 0.01, 0, grp, 'x');
+    var muzzleX = 0.12 + recvL / 2 + barLen;
+    // 枪口装置：消音器粗长、消焰器短粗、重型加厚
+    if (bm === 3) cyl(barR * 1.7, barR * 1.7, 0.16, mat('#191d20', 0.7, 0.4), muzzleX + 0.06, 0.01, 0, grp, 'x');
+    else if (bm === 5) cyl(barR * 1.5, barR * 1.5, 0.10, mat('#3c4148', 0.5, 0.6), muzzleX + 0.03, 0.01, 0, grp, 'x');
+    else cyl(barR * 1.3, barR * 1.3, 0.05, dark, muzzleX + 0.01, 0.01, 0, grp, 'x');
+
+    // 弹匣 / 弹鼓
+    if (cfg.mag) {
+      if (cfg.mag[3] === 'drum') cyl(0.11, 0.11, 0.09, dark, 0.12, -0.13, 0, grp, 'z');
+      else box(0.09, 0.20, 0.09, dark, 0.10, -0.16, 0, grp).rotation.z = -0.12;
+    }
+    // 后握把：型号改变长短与倾角
+    var rear = part('rear');
+    box(0.075, 0.18 + (rear.m || 0) * 0.012, 0.08, dark, 0.02, -0.15, 0, grp).rotation.z = -0.10 - (rear.m || 0) * 0.035;
+    // 后托：装「无托」时整段不出现
+    var stk = part('stock');
+    if ((stk.m || 0) !== 5) {
+      var stkMat = cfg.stock === 'sniper' ? wood : (cfg.stock === 'fold' ? metal : dark);
+      box(0.22 + (stk.m || 0) * 0.012, 0.10, 0.09, stkMat, -0.13, -0.015, 0, grp);
+      box(0.05, 0.15, 0.10, dark, -0.25, -0.04, 0, grp);
+    }
+    // 前握把 / 两脚架
+    var fore = part('fore');
+    if (fore.m) {
+      if (fore.m === 4) {
+        box(0.03, 0.20, 0.03, dark, barX - 0.06, -0.16, 0.08, grp).rotation.z = 0.32;
+        box(0.03, 0.20, 0.03, dark, barX - 0.06, -0.16, -0.08, grp).rotation.z = -0.32;
+      } else {
+        box(0.07, 0.14, 0.07, dark, barX - 0.05, -0.12, 0, grp).rotation.z =
+          fore.m === 2 ? 0.35 : fore.m === 3 ? -0.20 : 0;
+      }
+    }
+
+    // ===== 倍镜：倍率决定镜筒长度与物镜口径 =====
+    var zoom = Math.max(1, S.zoom || 1), riser = S.riser || 0;
+    // 镜筒压在机匣上方、低于头盔；增高架只小幅抬高，避免从背后看像头顶横着一根管子
+    var scopeY = 0.085 + riser * 0.8 + (zoom > 2 ? 0.010 : 0);
+    var scope = new THREE.Group(); scope.position.set(0.10, scopeY, 0); grp.add(scope);
+    var tubeLen, tubeR;
+    if (zoom <= 1) { tubeLen = 0.10; tubeR = 0.020; }
+    else if (zoom < 3) { tubeLen = 0.14; tubeR = 0.030; }
+    else { tubeLen = 0.18 + zoom * 0.022; tubeR = 0.028 + zoom * 0.0042; }
+    if (zoom <= 1) {
+      // 机械瞄具 / 红点：小方座 + 一片玻璃，不做长镜筒
+      box(0.09, 0.045, 0.055, dark, 0, 0, 0, scope);
+      box(0.012, 0.055, 0.045, glassMat, 0.05, 0.02, 0, scope);
+    } else {
+      cyl(tubeR, tubeR, tubeLen, dark, 0, 0, 0, scope, 'x');
+      // 前端大物镜：6 倍以上明显张开喇叭口
+      cyl(tubeR * (zoom >= 6 ? 1.55 : 1.25), tubeR, 0.055, dark, tubeLen / 2 + 0.025, 0, 0, scope, 'x');
+      cyl(tubeR * 0.82, tubeR * 0.82, 0.006, glassMat, tubeLen / 2 + 0.053, 0, 0, scope, 'x');
+      cyl(tubeR * 0.78, tubeR * 0.78, 0.006, glassMat, -tubeLen / 2 - 0.002, 0, 0, scope, 'x');
+      cyl(0.020, 0.020, 0.035, metal, 0, tubeR + 0.016, 0, scope);   // 调节旋钮
+      box(0.05, scopeY - 0.06, 0.05, dark, -0.04, -(scopeY - 0.06) / 2, 0, scope);
+      box(0.05, scopeY - 0.06, 0.05, dark, 0.05, -(scopeY - 0.06) / 2, 0, scope);
+    }
+    // 增高架
+    var rs = part('riser');
+    if (rs.m) box(0.13, riser * 1.4 + 0.02, 0.07, mat('#3a4148', 0.6, 0.4), 0.10, 0.06 + riser * 0.4, 0, grp);
+    // 镭射模块：装了才长出来，镜片颜色跟配件一致
+    var ls = part('laser');
+    if (ls.m) {
+      box(0.10, 0.065, 0.055, mat('#1e2226', 0.7, 0.3), barX - 0.02, 0.02, 0.095, grp);
+      var lens = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6),
+        new THREE.MeshBasicMaterial({ color: S.laserColor || '#ff3b30' }));
+      lens.position.set(barX + 0.035, 0.02, 0.095); grp.add(lens);
+    }
+    // 镭射出光点：侧瞄时世界空间光束从人物手上这个模块射出
+    var laserOrigin = new THREE.Object3D();
+    laserOrigin.position.set(ls.m ? barX + 0.035 : muzzleX + 0.05, 0.02, 0.095);
+    grp.add(laserOrigin);
+
+    // 枪口空物体 + 枪口火焰：第三人称开火时曳光弹从人物手上这把枪出发
+    var muzzle = new THREE.Object3D(); muzzle.position.set(muzzleX + 0.06, 0.01, 0); grp.add(muzzle);
+    var flash = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.20, 8),
+      new THREE.MeshBasicMaterial({ color: cfg.rec.tint, transparent: true, opacity: 0.9, depthWrite: false }));
+    flash.rotation.z = -Math.PI / 2;          // 锥尖朝 +X（枪口方向）
+    flash.position.set(muzzleX + 0.13, 0.01, 0); flash.visible = false;
+    grp.add(flash);
+    grp.userData = {
+      scopeZoom: zoom, tubeLen: +tubeLen.toFixed(3), muzzleX: +muzzleX.toFixed(3),
+      muzzle: muzzle, flash: flash, laserOrigin: laserOrigin, parts: {
+        barrel: bm, stock: stk.m || 0, fore: fore.m || 0, rear: rear.m || 0,
+        riser: rs.m || 0, laser: ls.m || 0, zoom: zoom
+      }
+    };
+    return grp;
+  }
+
+  function disposeGun(g) {
+    var geos = [], mats = [];
+    g.traverse(function (o) {
+      if (o.geometry && geos.indexOf(o.geometry) < 0) geos.push(o.geometry);
+      if (o.material && mats.indexOf(o.material) < 0) mats.push(o.material);
+    });
+    for (var i = 0; i < geos.length; i++) geos[i].dispose();
+    for (var j = 0; j < mats.length; j++) mats[j].dispose();
+  }
+  // 切枪 / 改枪后重建人物手上的枪，保证枪箱里换的配件进图就生效
+  function applyWorldGun() {
+    var ud = T.bodyMesh && T.bodyMesh.userData, pivot = ud && ud.gunPivot;
+    if (!ud || !ud.isPlayer || !pivot) return;
+    var old = ud.worldGun;
+    if (old) { pivot.remove(old); disposeGun(old); }
+    var wg = makeWorldGun();
+    pivot.add(wg);
+    ud.worldGun = wg;
   }
 
   /* ---------- 手持武器视图模型（每把枪外形明显不同） ---------- */
@@ -830,18 +1019,33 @@
     T.enemies.length = 0;
   }
 
-  /* ---------- 击杀掉落：子弹包（靠近自动拾取，+50 发备弹） ---------- */
+  /* ---------- 击杀掉落：补给包（靠近自动拾取，+50 发备弹 / +10 生命） ---------- */
   function spawnAmmoPickup(x, z) {
     var grp = new THREE.Group();
     box(0.42, 0.26, 0.30, mat('#8a6a2c', 0.62, 0.35), 0, 0.16, 0, grp);
     box(0.46, 0.06, 0.33, mat('#c9a44a', 0.45, 0.55), 0, 0.32, 0, grp);
     for (var bi = -1; bi <= 1; bi++) cyl(0.045, 0.045, 0.18, mat('#e8c45e', 0.35, 0.7), bi * 0.11, 0.44, 0, grp);
+    // 箱盖上的白色医疗十字：一眼看出这个包同时回血
+    var white = mat('#f0f4ee', 0.5, 0.25);
+    box(0.26, 0.02, 0.06, white, 0, 0.36, -0.09, grp);
+    box(0.06, 0.02, 0.26, white, 0, 0.36, -0.09, grp);
     var ring = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.025, 6, 20),
       new THREE.MeshBasicMaterial({ color: 0xffd479, transparent: true, opacity: 0.65, depthWrite: false }));
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.04; grp.add(ring);
     grp.position.set(x, 0, z);
     T.scene.add(grp);
-    T.pickups.push({ mesh: grp, x: x, z: z, life: 45000, phase: rnd() * 6.28 });
+    T.pickups.push({ mesh: grp, x: x, z: z, ammo: 50, hp: 10, life: 45000, phase: rnd() * 6.28 });
+  }
+
+  // 补给回血：优先写回主状态 player.hp，同时同步 TPS 内部血量，返回实际回复量
+  function healFromPickup(amount) {
+    var gp = g('player');
+    var mx = (gp && gp.maxHp) || T.player.maxHp || 1000;
+    var before = gp ? gp.hp : T.player.hp;
+    var after = Math.min(mx, before + amount);
+    if (gp) gp.hp = after;
+    T.player.hp = after;
+    return Math.round(after - before);
   }
 
   function clearPickups() {
@@ -858,21 +1062,10 @@
       p.mesh.position.y = 0.05 + Math.sin(p.phase * 2.2) * 0.06;
       var dx = p.x - T.player.x, dz = p.z - T.player.z;
       if (dx * dx + dz * dz < 3.24) {          // 1.8m 内自动拾取
-        T.reserve += 50;                        // addReserve() 是换弹扣减，这里必须直接增加
-        // 回血 50：TPS 血量以全局 player 为准，T.player.hp 同步显示
-        var heal = 50, pg = g('player');
-        if (pg) {
-          var max = pg.maxHp || 1000;
-          var before = pg.hp;
-          pg.hp = Math.min(max, pg.hp + heal);
-          T.player.hp = pg.hp;
-          heal = Math.round(pg.hp - before);
-        } else {
-          var beforeT = T.player.hp;
-          T.player.hp = Math.min(T.player.maxHp || 1000, T.player.hp + heal);
-          heal = Math.round(T.player.hp - beforeT);
-        }
-        T.weaponTip = '子弹包  +50 发  +' + heal + ' 血'; T.weaponTipT = 1600;
+        T.reserve += (p.ammo || 50);            // addReserve() 是换弹扣减，这里必须直接增加
+        var healed = healFromPickup(p.hp || 10);
+        T.weaponTip = '补给包  +' + (p.ammo || 50) + ' 发 · 生命 +' + healed;
+        T.weaponTipT = 1600;
         if (g('SFX') && g('SFX').pick) g('SFX').pick();
         T.scene.remove(p.mesh); T.pickups.splice(i, 1);
         continue;
@@ -895,6 +1088,7 @@
     T.mouseDown = false; T.recoil = 0; T.kick = 0; T.kickSide = 0; T.flashT = 0;
     T.lastMoveT = 0; T.killCount = 0; T.elapsed = 0;
     T.hitMark = 0; T.hitKill = 0; T.hitDmg = 0; T.hitDmgT = 0;
+    T.hitPart = 'body'; T.hitBars = 4; T.hitDmgKill = false;
     T.spawnT = 0; T.paused = false; T.firstPerson = false;
     T.dead = false; T.deadT = 0; T.deathBtns = []; T.hurtFlash = 0;
     T.lean = 0; T.leanTarget = 0; T.walkPhase = 0; T.moveAmt = 0;
@@ -931,6 +1125,7 @@
     T.lastMX = null; T.lastMY = null;
     T.canvas.style.display = '';
     if (T.bodyMesh) T.bodyMesh.visible = false;
+    if (T.worldLaser) { T.worldLaser.beam.visible = false; T.worldLaser.dot.visible = false; }
     clearBlood();
     clearPickups();
     cursor(false);
@@ -1262,6 +1457,9 @@
     if (ls.m && ls.c) mp.laserLens.material.color.set(ls.c);
     ud.laserBeam.material.color.set(S.laserColor || '#ff3b30');
     ud.laserDot.material.color.set(S.laserColor || '#ff3b30');
+    ensureWorldLaser();
+    T.worldLaser.beam.material.color.set(S.laserColor || '#ff3b30');
+    T.worldLaser.dot.material.color.set(S.laserColor || '#ff3b30');
   }
 
   function updateGunModel() {
@@ -1290,7 +1488,13 @@
     var rec = gunRec();
     T.camera.updateMatrixWorld(true);       // 保证镜筒投影用的是本帧最新姿态
     var muzzleWorld = new THREE.Vector3();
-    T.viewGun.userData.muzzle.getWorldPosition(muzzleWorld);
+    var wg = T.bodyMesh && T.bodyMesh.userData.worldGun;
+    if (!T.firstPerson && !T.ads && T.bodyMesh && T.bodyMesh.visible && wg && wg.userData.muzzle) {
+      T.bodyMesh.updateMatrixWorld(true);   // 第三人称：曳光弹从人物手上的枪口射出
+      wg.userData.muzzle.getWorldPosition(muzzleWorld);
+    } else {
+      T.viewGun.userData.muzzle.getWorldPosition(muzzleWorld);
+    }
     // 射线从相机（准心）出发，保证「瞄哪打哪」；曳光弹仍从枪口画出
     // 开镜时准心会跟着镜筒移动，因此把射线方向补偿到准心的屏幕投影点，
     // 否则会出现「准心跟着镜子走上去了，子弹还打在屏幕正中」。
@@ -1378,36 +1582,54 @@
     while (p) { if (p === parent) return true; p = p.parent; }
     return false;
   }
+  // 三段部位伤害：头最高 / 躯干中等 / 四肢最低
+  var PART_DMG = { head: 3, body: 1, limb: 0.45 };
+  var PART_NAME = { head: '爆 头', body: '躯 干', limb: '四 肢' };
+  var PART_BARS = { head: 8, body: 4, limb: 4 };   // 爆头 8 根挤在一起，其余 4 根
+  // 从命中网格向上找最近的部位标记；未标记时士兵根节点兜底为躯干
+  function hitPartOf(obj) {
+    var p = obj;
+    while (p) {
+      var v = p.userData && p.userData.part;
+      if (v === 'head' || v === 'body' || v === 'limb') return v;
+      p = p.parent;
+    }
+    return 'body';
+  }
   // 伤害值沿用游戏设定：dmg 为敌人最大血量的百分比（TPS 敌人满血 100）
   function damageEnemy(e, dmg, hitObj, point) {
     if (e.dead) return false;
-    var head = !!(hitObj && hitObj.userData && hitObj.userData.part === 'head');
-    var applied = Math.max(1, Math.round(dmg * (head ? 2 : 1)));
+    var part = hitPartOf(hitObj);
+    var applied = Math.max(1, Math.round(dmg * (PART_DMG[part] || 1)));
     e.hp -= applied;
-    e.hitT = 260;
-    T.hitMark = 180; T.hitKill = 0; T.hitDmg = applied; T.hitDmgT = 620;
-    spawnBlood(point, head ? 1.5 : 1);
-    if (g('beep')) g('beep')(head ? 760 : 190, 0.045, 'square', head ? 0.06 : 0.045);
+    e.hitT = 260; e.hitPart = part; e.flashKill = false;
+    T.hitPart = part; T.hitBars = PART_BARS[part] || 4;
+    T.hitMark = 180; T.hitKill = 0; T.hitDmg = applied; T.hitDmgT = 620; T.hitDmgKill = false;
+    spawnBlood(point, part === 'head' ? 1.5 : 1, false);   // 普通命中：白色反馈
+    if (g('beep')) g('beep')(part === 'head' ? 760 : 190, 0.045, 'square', part === 'head' ? 0.06 : 0.045);
     if (e.hp <= 0) {
       e.hp = 0; e.dead = true; e.deadT = 0; T.killCount++;
-      T.hitMark = 320; T.hitKill = 520;
-      spawnBlood(point, 2.6);
-      spawnAmmoPickup(e.mesh.position.x, e.mesh.position.z);   // 每名敌人必掉一个子弹包
+      e.hitT = 320; e.flashKill = true;
+      T.hitMark = 320; T.hitKill = 520; T.hitDmgKill = true;
+      spawnBlood(point, 2.6, true);                          // 击杀：整组反馈转红
+      spawnAmmoPickup(e.mesh.position.x, e.mesh.position.z);   // 每名敌人必掉一个补给包（+50 发 / +10 生命）
       if (g('SFX') && g('SFX').die) g('SFX').die();
       var p = g('player'); if (p) p.coins += 2;
     }
     return true;
   }
 
-  // 命中血花：命中点局部爆开、受重力下坠并淡出
-  function spawnBlood(point, scale) {
+  // 命中火花：命中点局部爆开、受重力下坠并淡出；普通命中白色，击杀红色
+  function spawnBlood(point, scale, kill) {
     if (!point) return;
     if (!T.bloodGeo) T.bloodGeo = new THREE.SphereGeometry(0.055, 5, 4);
     if (T.bloods.length > 110) return;
     var n = Math.min(12, Math.max(4, Math.round(6 * scale)));
     for (var i = 0; i < n; i++) {
       var m = new THREE.Mesh(T.bloodGeo, new THREE.MeshBasicMaterial({
-        color: i % 4 === 0 ? '#c43428' : '#791410', transparent: true, opacity: 0.94, depthWrite: false
+        color: kill ? (i % 4 === 0 ? '#ff5140' : '#9d1c14')
+                    : (i % 4 === 0 ? '#ffffff' : '#c8d0d4'),
+        transparent: true, opacity: 0.94, depthWrite: false
       }));
       m.position.copy(point);
       m.scale.setScalar(0.6 + rnd() * 0.9 * scale);
@@ -1588,6 +1810,7 @@
         ud.armL.rotation.x -= rbend * 0.42;
         ud.armR.rotation.x += rbend * 0.15;
         ud.gunPivot.rotation.x += rbend * 0.12;
+        ud.gunPivot.rotation.z = -0.55 * T.cantedT;   // X 侧瞄：人物手上的枪也斜过来
       }
     }
     // 后坐力抬头：镜头与枪口同步上抬（开镜/腰射都生效），幅度按枪型
@@ -1599,7 +1822,9 @@
     var adsK = Math.min(1, dt / (90 / modMul('ads', 100)));
     T.adsBlend += ((T.ads ? 1 : 0) - T.adsBlend) * adsK;
     var zoom = Math.max(1, (T.stats && T.stats.zoom) || 1);
-    var adsFov = clamp(46 - (zoom - 1) * 3.2, 22, 46);
+    // 倍镜倍率直接决定开镜视野：以 60° 为基准除以倍率，8 倍镜 ≈ 8° 视野（约 8 倍放大）；
+    // 机械瞄具 / 红点等 1 倍镜仍保持原来的 46° 机瞄视野。
+    var adsFov = clamp(60 / zoom, 8, 46);
     var targetFov = 72 + (adsFov - 72) * T.adsBlend + (66 - 72) * T.cantedT;
     T.camera.fov += (targetFov - T.camera.fov) * adsK;
     T.camera.updateProjectionMatrix();
@@ -1611,9 +1836,15 @@
     // 开镜：把镜筒中心（枪组局部 y=scopeY，乘以缩放）对齐到准星（相机 y=0），
     // 于是镜子落在画面正中、枪身自然沉在镜子下方；焦平面 z 略微拉近让镜筒更清晰。
     var gunS = T.gunScale || 1;
-    var aimY = -T.scopeY * gunS;
+    // 增高架会把镜筒抬高，开镜对齐必须把 riser 一起算进去：8 倍镜视野只有 8°，
+    // 一点偏移就会被放大成「镜筒内壁糊满整屏」。
+    var scopeCenterY = T.scopeY + ((T.stats && T.stats.riser) || 0);
+    var aimY = -scopeCenterY * gunS;
+    // 倍率越高视野越窄，把视图模型往后推，镜圈才会留在画面边缘而不是包住相机
+    var zoomNow = Math.max(1, (T.stats && T.stats.zoom) || 1);
+    var adsZ = -0.5 - Math.max(0, zoomNow - 1) * 0.16;
     var recG = gunRec();
-    var gx = T.ads ? 0 : baseX, gy = T.ads ? aimY : baseY, gz = T.ads ? -0.5 : baseZ;
+    var gx = T.ads ? 0 : baseX, gy = T.ads ? aimY : baseY, gz = T.ads ? adsZ : baseZ;
     // 后坐力作用在枪模型上：向后退 + 向上抬 + 绕 X 上翻 + 水平甩动，全部按枪型取值。
     // 后坐位移与上翻角都要封顶：透视相机下枪太靠近镜头会被放大到占满屏幕、
     // 镜筒也会翻出画面（重枪单发 kick 就能到 1.3）。封顶后镜子始终留在画面内，
@@ -1656,7 +1887,7 @@
       var down = seg(0, 0.16) * (1 - seg(0.84, 1));
       gx = 0.16 - 0.10 * down;
       gy = (T.ads ? aimY : baseY) - 0.20 * down;
-      gz = (T.ads ? -0.5 : baseZ) - 0.06 * down;
+      gz = (T.ads ? adsZ : baseZ) - 0.06 * down;
       rx = 0.32 * down; ry = -0.45 * down; rz = 0.40 * down;
       // 新弹匣插好后拉一下枪栓（后拉 → 弹回）
       var pull = seg(0.66, 0.76) * (1 - seg(0.78, 0.88));
@@ -1670,6 +1901,11 @@
     rz += -0.55 * T.cantedT;
     gx += 0.06 * T.cantedT;
     gy -= 0.02 * T.cantedT;
+    // 越肩第三人称的「常态」只显示 3D 人物，镜头前不再挂一把怼脸的手持枪（和平精英式）。
+    // 只有第一人称、开镜贴镜、X 侧瞄、检视、换弹这些确实要看枪的场景才显示视图模型。
+    // 注意用 visible 而不是从相机移除：枪口坐标、镜筒投影、镭射光束仍要继续参与计算。
+    T.viewGun.visible = T.firstPerson || T.ads || T.adsBlend > 0.35 ||
+                        T.inspecting > 0 || T.classicInspect > 0 || T.reloadT > 0;
     T.viewGun.rotation.set(rx, ry, rz);
     T.viewGun.position.lerp(new THREE.Vector3(gx, gy, gz),
                             Math.min(1, dt / (T.kick > 0.02 ? 28 : 70)));
@@ -1707,6 +1943,13 @@
         fl.material.opacity = Math.min(1, T.flashT / 55);
         fl.rotation.z = (T.elapsed * 0.08) % (Math.PI * 2);
       }
+    }
+    // 第三人称常态看的是人物手上的枪，枪口火焰也要长在那把枪上
+    var wg = T.bodyMesh && T.bodyMesh.userData.worldGun;
+    if (wg && wg.userData.flash) {
+      var wf = wg.userData.flash;
+      wf.visible = T.flashT > 0 && !T.firstPerson && !!T.bodyMesh.visible && !T.ads;
+      if (wf.visible) wf.scale.setScalar(recG.flash * (0.6 + Math.min(1, T.flashT / 85) * 0.6));
     }
     // 4) 枪身沿 Z 轻微压缩回弹，模拟整枪受力形变
     var sq = 1 - T.kick * 0.030;
@@ -1765,7 +2008,7 @@
       var ang = Math.atan2(dx, dz);
       m.rotation.y = ang;
 
-      // 受击反馈：全身瞬间泛红 + 后仰，随后恢复
+      // 受击反馈：普通命中全身泛白、击杀瞬间泛红 + 后仰，随后恢复
       var flash = 0;
       if (e.hitT > 0) {
         e.hitT -= dt;
@@ -1773,8 +2016,9 @@
       }
       m.rotation.x = -0.20 * flash;
       var fm = m.userData.flashMats || [];
+      var fc = e.flashKill ? [0.92, 0.05, 0.03] : [0.85, 0.86, 0.88];
       for (var fi = 0; fi < fm.length; fi++) {
-        fm[fi].emissive.setRGB(0.62 * flash, 0.035 * flash, 0.02 * flash);
+        fm[fi].emissive.setRGB(fc[0] * flash, fc[1] * flash, fc[2] * flash);
       }
 
       // 追击 / 侧移（受击瞬间停顿，让反馈更清晰）
@@ -1899,7 +2143,7 @@
     var rawX = x, rawY = y;
     x = clamp(x, VW / 2 - VW * 0.30, VW / 2 + VW * 0.30);
     y = clamp(y, VH / 2 - VH * 0.30, VH / 2 + VH * 0.30);
-    return { x: x, y: y, r: clamp(r, 14, 100), offX: x - VW / 2, offY: y - VH / 2,
+    return { x: x, y: y, r: clamp(r, 14, 240), offX: x - VW / 2, offY: y - VH / 2,
              rawX: rawX, rawY: rawY };
   }
 
@@ -1970,6 +2214,9 @@
         ctx.beginPath(); ctx.moveTo(VW / 2, VH / 2); ctx.lineTo(cx, cy); ctx.stroke();
         ctx.setLineDash([]);
       }
+      // 装了倍镜就把倍率标在镜片下缘，8 倍镜开镜时一眼能确认是 8× 视野
+      var zx = Math.max(1, (T.stats && T.stats.zoom) || 1);
+      if (zx > 1) txt(zx + '× 倍镜', cx, cy + ar + 22, 'rgba(232,224,192,0.85)', 12, 'center');
     }
 
     // 准星（腰射）：后坐力 + 腰射精度 + 距离三档一起决定张开幅度，远距一眼看出会飘
@@ -1987,32 +2234,50 @@
     }
     // X 侧瞄：镭射点就是准心，抖动幅度由「据枪稳定性」决定
     if (T.canted) {
+      // 侧瞄只保留中心红点，不再画外圈；深色底衬保证浅色天空/沙地上也看得清
       var lxp = cx + T.laserJitter.x * 620, lyp = cy - T.laserJitter.y * 620;
-      var lc = (T.stats && T.stats.laserColor) || '#52ff6a';
-      ctx.globalAlpha = 0.9; ctx.strokeStyle = lc; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(lxp, lyp, 7, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = lc; ctx.beginPath(); ctx.arc(lxp, lyp, 2.2, 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = 1;
+      var lc = (T.stats && T.stats.laserColor) || '#ff3b30';
+      ctx.fillStyle = 'rgba(12,16,12,0.68)';
+      ctx.beginPath(); ctx.arc(lxp, lyp, 4.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = lc;
+      ctx.beginPath(); ctx.arc(lxp, lyp, 2.6, 0, Math.PI * 2); ctx.fill();
       txt('X 侧瞄 · 镭射瞄准' + (modStat('canted') ? ' · 45° 倾斜座' : ''), VW / 2, VH / 2 - 44, '#9fe8a0', 14, 'center');
     }
-    // 命中标记：普通命中红色 X，击杀放大成金色 X + 击杀提示（跟着准心走）
+    // 命中标记：打中人 = 白色，击杀 = 红色；爆头 8 根杠挤在一起，躯干 / 四肢 4 根杠
     if (T.hitMark > 0) {
       var kill = T.hitKill > 0;
-      var spread = kill ? 16 : 10, len = kill ? 7 : 6;
-      ctx.strokeStyle = kill ? '#ffd257' : '#ff5a3c'; ctx.lineWidth = kill ? 3 : 2;
-      ctx.beginPath();
-      ctx.moveTo(cx - spread, cy - spread); ctx.lineTo(cx - spread + len, cy - spread + len);
-      ctx.moveTo(cx + spread, cy - spread); ctx.lineTo(cx + spread - len, cy - spread + len);
-      ctx.moveTo(cx - spread, cy + spread); ctx.lineTo(cx - spread + len, cy + spread - len);
-      ctx.moveTo(cx + spread, cy + spread); ctx.lineTo(cx + spread - len, cy + spread - len);
-      ctx.stroke();
-      if (kill) txt('击 杀', cx, cy - 34, '#ffd257', 16, 'center');
+      var hc = kill ? '#ff3b30' : '#ffffff';
+      var bars = T.hitBars || 4, dense = bars > 4, per = Math.round(bars / 4);
+      var r0 = kill ? (dense ? 10 : 14) : (dense ? 7 : 11);
+      var ln = kill ? 6 : 5, step = dense ? 6.5 : 0, lw = kill ? 3 : 2.2;
+      var barPath = function () {
+        ctx.beginPath();
+        for (var qx = -1; qx <= 1; qx += 2) {
+          for (var qy = -1; qy <= 1; qy += 2) {
+            for (var bj = 0; bj < per; bj++) {
+              var a = r0 + bj * step, b = a + ln;
+              ctx.moveTo(cx + qx * a, cy + qy * a);
+              ctx.lineTo(cx + qx * b, cy + qy * b);
+            }
+          }
+        }
+      };
+      ctx.lineCap = 'round';
+      // 深色描边：白色反馈在天空/沙地等亮背景上也清晰
+      ctx.strokeStyle = 'rgba(10,12,10,0.8)'; ctx.lineWidth = lw + 2.6; barPath(); ctx.stroke();
+      ctx.strokeStyle = hc; ctx.lineWidth = lw; barPath(); ctx.stroke();
+      ctx.lineCap = 'butt';
+      var pn = PART_NAME[T.hitPart] || '', py1 = cy - 64;
+      if (pn) { ctx.fillStyle = 'rgba(10,12,10,0.55)'; ctx.fillRect(cx - 36, py1 - 15, 72, 19); }
+      txt(pn, cx, py1, hc, 13, 'center');
+      if (kill) txt('击 杀', cx, cy - 88, hc, 17, 'center');
     }
-    // 命中伤害数字
+    // 命中伤害数字：同样白 → 红
     if (T.hitDmgT > 0) {
       var da = Math.min(1, T.hitDmgT / 620);
       ctx.globalAlpha = da;
-      txt('-' + T.hitDmg, cx + 26, cy - 24 - (1 - da) * 22, '#ffb066', 15, 'left');
+      txt('-' + T.hitDmg, cx + 26, cy - 24 - (1 - da) * 22,
+          T.hitDmgKill ? '#ff3b30' : '#ffffff', 15, 'left');
       ctx.globalAlpha = 1;
     }
 
@@ -2215,6 +2480,31 @@
       var e = T.enemies[i || 0]; if (!e || e.dead) return false;
       return damageEnemy(e, 999, null, e.mesh.position.clone().setY(1.2));
     },
+    // 三段部位伤害验证：走与真实命中相同的 damageEnemy 路径
+    hitPart: function (i, part, dmg) {
+      var e = T.enemies[i || 0]; if (!e) return null;
+      e.hp = e.maxHp; e.dead = false; e.hitT = 0; e.flashKill = false;
+      damageEnemy(e, dmg == null ? 20 : dmg,
+        { userData: { part: part || 'body' } }, e.mesh.position.clone().setY(1.2));
+      return { part: T.hitPart, dmg: T.hitDmg, bars: T.hitBars,
+               hp: Math.round(e.hp), dead: e.dead, kill: T.hitKill > 0 };
+    },
+    partInfo: function () {
+      return { part: T.hitPart, bars: T.hitBars, dmg: T.hitDmg,
+               kill: T.hitKill > 0, color: T.hitKill > 0 ? 'red' : 'white',
+               mark: Math.round(T.hitMark) };
+    },
+    // 固定一次命中反馈，供截图对比白色 / 红色与 8 杠 / 4 杠
+    showHit: function (part, kill, dmg) {
+      var e = T.enemies[0]; if (!e) return null;
+      e.hp = kill ? 1 : e.maxHp; e.dead = false; e.hitT = 0;
+      damageEnemy(e, kill ? 999 : (dmg == null ? 20 : dmg),
+        { userData: { part: part || 'body' } }, e.mesh.position.clone().setY(1.2));
+      T.hitMark = 100000; T.hitKill = kill ? 100000 : 0; T.hitDmgT = 100000;
+      if (kill) T.hitDmgKill = true;
+      return partInfo();
+    },
+    setPlayerPos: function (x, z) { T.player.x = x; T.player.z = z; },
     pickupInfo: function () {
       return T.pickups.map(function (p) {
         return { x: +p.x.toFixed(2), z: +p.z.toFixed(2), life: Math.round(p.life) };
@@ -2304,6 +2594,18 @@
         kickSide: +T.kickSide.toFixed(3), flashT: Math.round(T.flashT),
         lastMoveT: T.lastMoveT, gunScale: +T.gunScale.toFixed(3),
         flashVisible: !!(T.viewGun && T.viewGun.userData.flash && T.viewGun.userData.flash.visible),
+        viewGunVisible: !!(T.viewGun && T.viewGun.visible),
+        bodyVisible: !!(T.bodyMesh && T.bodyMesh.visible),
+        zoom: Math.max(1, (T.stats && T.stats.zoom) || 1),
+        adsFov: +clamp(60 / Math.max(1, (T.stats && T.stats.zoom) || 1), 8, 46).toFixed(2),
+        cameraFov: T.camera ? +T.camera.fov.toFixed(2) : 0,
+        worldGun: (function () {
+          var wg = T.bodyMesh && T.bodyMesh.userData.worldGun;
+          if (!wg) return null;
+          var u = wg.userData;
+          return { zoom: u.scopeZoom, tubeLen: u.tubeLen, muzzleX: u.muzzleX,
+                   children: wg.children.length, flash: !!u.flash.visible, parts: u.parts };
+        })(),
         reticle: (function () { var r = reticleScreen(); return [Math.round(r.x), Math.round(r.y), Math.round(r.r)]; })(),
         reticleRaw: (function () { var r = reticleScreen(); return [Math.round(r.rawX), Math.round(r.rawY)]; })(),
         rec: (function () { var c = gunRec(); return { k: c.k, rise: c.rise, rec: c.rec, flash: c.flash }; })(),
@@ -2315,7 +2617,9 @@
                spreadAds: +(weaponDef().spread * 0.10 * gunRec().spread).toFixed(5) },
         canted: T.canted, cantedT: +T.cantedT.toFixed(3),
         laser: modStat('laser'), laserHit: T.laserHit,
-        laserBeam: !!(T.viewGun && T.viewGun.userData.laserBeam && T.viewGun.userData.laserBeam.visible),
+        laserBeam: !!(T.worldLaser && T.worldLaser.beam.visible) ||
+                   !!(T.viewGun && T.viewGun.userData.laserBeam && T.viewGun.userData.laserBeam.visible),
+        worldLaser: !!(T.worldLaser && T.worldLaser.beam.visible),
         stats: T.stats ? { ads:modStat('ads'), stab:modStat('stab'), hold:modStat('hold'), mob:modStat('mob'),
                            acc:modStat('acc'), dmg:modStat('dmg'), reload:modStat('reload'),
                            hip:modStat('hip'), hipPct:hipAccuracy(),
@@ -2350,6 +2654,7 @@
         enemies: T.enemies.length, kills: T.killCount,
         pickups: T.pickups.length, reserve: reserveCount(),
         hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
+        hitPart: T.hitPart, hitBars: T.hitBars, hitColor: T.hitKill > 0 ? 'red' : 'white',
         bloods: T.bloods.length, pointerLocked: T.pointerLocked,
         lockBlocked: !!T.lockBlocked, lockFails: T.lockFails || 0, lockHintT: Math.round(T.lockHintT || 0),
         relockTries: T.relockTries || 0, relockPending: !!T.relockTimer,

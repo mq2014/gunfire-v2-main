@@ -486,6 +486,12 @@
     caseM.castShadow = true; pack.add(caseM);
     var lid = new THREE.Mesh(new THREE.BoxGeometry(13.6, 2, 9.6), mat('#c9a44a', 0.45, 0.55));
     lid.position.y = 4.8; lid.castShadow = true; pack.add(lid);
+    // 箱盖白色医疗十字：提示这个补给包同时回复生命
+    var crossM = mat('#f0f4ee', 0.5, 0.25);
+    var crossA = new THREE.Mesh(new THREE.BoxGeometry(8, 0.6, 1.8), crossM);
+    var crossB = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.6, 8), crossM);
+    crossA.position.set(-2.6, 5.9, 0); crossB.position.set(-2.6, 5.9, 0);
+    pack.add(crossA, crossB);
     for (var bi = -1; bi <= 1; bi++) {
       var bullet = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.3, 5, 8), mat('#e8c45e', 0.35, 0.7));
       bullet.position.set(bi * 3.6, 8.2, 0); bullet.castShadow = true; pack.add(bullet);
