@@ -21,6 +21,7 @@
     canvas: null,
     player: { x: 0, z: 0, y: 0, vy: 0, onGround: true, yaw: 0, pitch: 0, hp: 1000, maxHp: 1000 },
     enemies: [], tracers: [], shells: [], pickups: [],   // pickups=击杀掉落的弹药包
+    spires: [], spireSpawned: 0, spireRelocT: 0,        // 复活桩：3 座 / 累计增援 / 重部署计时
     keys: {}, mouseDown: false, ads: false, inspecting: 0, classicInspect: 0,
     lastMX: null, lastMY: null,   // 鼠标上次坐标（增量式转视角，停即停无惯性）
     // 鼠标增量按「帧」消费：事件只累积，渲染帧统一施加，避免一帧内事件数忽多忽少造成画面一顿一顿
@@ -54,7 +55,7 @@
     pointerLocked: false, lockWanted: false, blurred: false,
     // 指针锁定失败处理：连续被拒说明当前环境（内嵌预览/无头浏览器）不支持锁定
     lockFails: 0, lockBlocked: false, skipLockedMove: false, lockHintT: 0,
-    spawnT: 0, maxEnemies: 6,
+    spawnT: 0, maxEnemies: 18,
     dom: null,
     lastT: 0
   };
@@ -990,27 +991,180 @@
     return grp;
   }
 
+  /* ---------- 复活桩：全场 3 座，开局随机 3 处出现 ----------
+   * 每座桩独立每 3 秒在四周复活 1 名敌人；开局随桩一并出现 13 名敌人。
+   * 桩可被射毁，摧毁后该桩停止增援。全场活敌有上限，避免无限堆积拖垮帧率。 */
+  var SPIRE_COUNT = 3;
+  var SPIRE_INTERVAL = 3000;
+  var SPIRE_START_ENEMIES = 13;
+  var SPIRE_RELOC_DIST = 62;      // 玩家跑太远时，三座桩重新部署到附近（无边界场地）
+
+  function makeSpire() {
+    var grp = new THREE.Group();
+    var dark = mat('#2b3036', 0.55, 0.7), metal = mat('#59636b', 0.45, 0.75);
+    var red = new THREE.MeshStandardMaterial({
+      color: 0xd8392c, emissive: 0xb02018, emissiveIntensity: 0.9,
+      roughness: 0.35, metalness: 0.25
+    });
+    // 底盘 + 四根支撑肋 + 立柱
+    cyl(0.85, 0.95, 0.16, dark, 0, 0.08, 0, grp);
+    cyl(0.62, 0.62, 0.10, metal, 0, 0.18, 0, grp);
+    for (var i = 0; i < 4; i++) {
+      var a = i * Math.PI / 2;
+      box(0.10, 0.90, 0.10, dark, Math.sin(a) * 0.42, 0.62, Math.cos(a) * 0.42, grp);
+    }
+    cyl(0.22, 0.28, 2.20, metal, 0, 1.30, 0, grp);
+    var core = cyl(0.34, 0.34, 0.86, red, 0, 1.62, 0, grp);
+    cyl(0.38, 0.24, 0.24, dark, 0, 2.42, 0, grp);
+    cyl(0.045, 0.045, 0.62, metal, 0, 2.85, 0, grp);
+    var beacon = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xff4030 }));
+    beacon.position.set(0, 3.22, 0); grp.add(beacon);
+    // 冲天红色光柱：几十米外也能一眼定位刷怪点
+    var beam = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.20, 9, 10, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xff3a28, transparent: true, opacity: 0.16,
+        depthWrite: false, side: THREE.DoubleSide }));
+    beam.position.set(0, 4.70, 0); grp.add(beam);
+    // 地面红光圈 + 缓慢旋转的能量环
+    var ring = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.040, 6, 28),
+      new THREE.MeshBasicMaterial({ color: 0xff4a38, transparent: true, opacity: 0.62, depthWrite: false }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = 0.05; grp.add(ring);
+    var halo = new THREE.Mesh(new THREE.CircleGeometry(1.9, 24),
+      new THREE.MeshBasicMaterial({ color: 0xd03020, transparent: true, opacity: 0.16,
+        depthWrite: false, side: THREE.DoubleSide }));
+    halo.rotation.x = -Math.PI / 2; halo.position.y = 0.02; grp.add(halo);
+    grp.userData = { core: core, coreMat: red, ring: ring, halo: halo, beam: beam,
+                     beacon: beacon, phase: rnd() * 6.28 };
+    return grp;
+  }
+  function spireDeadLook(sp) {
+    var u = sp.mesh.userData;
+    u.coreMat.emissive.setHex(0x000000);
+    u.coreMat.color.setHex(0x3a3a3a);
+    u.beacon.material.color.setHex(0x404040);
+    u.ring.visible = false; u.halo.visible = false; u.beam.visible = false;
+  }
+  function clearSpires() {
+    for (var i = 0; i < T.spires.length; i++) T.scene.remove(T.spires[i].mesh);
+    T.spires.length = 0;
+  }
+  // 在参考点周围找随机位置：避开实体掩体，三座桩互相至少隔 15m
+  function spireSpot(px, pz, taken) {
+    for (var t = 0; t < 32; t++) {
+      var a = rnd() * Math.PI * 2, d = 20 + rnd() * 22;
+      var x = px + Math.sin(a) * d, z = pz + Math.cos(a) * d;
+      if (collideAt(x, z, 1.4)) continue;
+      var ok = true;
+      for (var j = 0; j < taken.length; j++) {
+        var dx = x - taken[j][0], dz = z - taken[j][1];
+        if (dx * dx + dz * dz < 15 * 15) { ok = false; break; }
+      }
+      if (ok) return [x, z];
+    }
+    var a2 = rnd() * Math.PI * 2 + taken.length * 2.094;   // 兜底：等分三角
+    return [px + Math.sin(a2) * 28, pz + Math.cos(a2) * 28];
+  }
+  function spawnSpires(px, pz, quiet, states) {
+    clearSpires();
+    var taken = [];
+    for (var i = 0; i < SPIRE_COUNT; i++) {
+      var p = spireSpot(px, pz, taken); taken.push(p);
+      var mesh = makeSpire(); mesh.position.set(p[0], 0, p[1]);
+      T.scene.add(mesh);
+      var st = states && states[i];
+      var sp = { mesh: mesh, x: p[0], z: p[1], t: rnd() * SPIRE_INTERVAL * 0.5,
+                 hp: st ? st.hp : 100, maxHp: 100, alive: st ? st.alive : true,
+                 deadT: st && !st.alive ? 9999 : 0, id: i + 1 };
+      if (!sp.alive) { spireDeadLook(sp); sp.mesh.rotation.z = 1.25; }
+      T.spires.push(sp);
+    }
+    if (!quiet) { T.weaponTip = '发现 ' + SPIRE_COUNT + ' 座复活桩 · 每座每 3 秒增援'; T.weaponTipT = 2800; }
+  }
+  function aliveEnemyCount() {
+    var n = 0;
+    for (var i = 0; i < T.enemies.length; i++) if (!T.enemies[i].dead) n++;
+    return n;
+  }
+  function spireOf(obj) {
+    for (var i = 0; i < T.spires.length; i++)
+      if (T.spires[i].alive && isChildOf(obj, T.spires[i].mesh)) return T.spires[i];
+    return null;
+  }
+  function damageSpire(sp, dmg) {
+    if (!sp || !sp.alive) return;
+    sp.hp -= dmg;
+    if (sp.hp > 0) return;
+    sp.hp = 0; sp.alive = false; sp.deadT = 0;
+    spireDeadLook(sp);
+    T.weaponTip = '复活桩 ' + sp.id + ' 已摧毁 · 该桩停止增援';
+    T.weaponTipT = 2400;
+    if (g('SFX') && g('SFX').pick) g('SFX').pick();
+  }
+  function updateSpires(dt) {
+    if (T.paused || T.dead) return;
+    // 无限场地：玩家跑离最近的桩太远时，整体搬迁到附近新的随机三处；已摧毁的桩保持摧毁状态
+    T.spireRelocT += dt;
+    if (T.spireRelocT > 1000) {
+      T.spireRelocT = 0;
+      var nearest = Infinity;
+      for (var i = 0; i < T.spires.length; i++) {
+        var dx = T.spires[i].x - T.player.x, dz = T.spires[i].z - T.player.z;
+        nearest = Math.min(nearest, Math.sqrt(dx * dx + dz * dz));
+      }
+      if (nearest > SPIRE_RELOC_DIST && nearest < Infinity) {
+        var st = T.spires.map(function (s) { return { alive: s.alive, hp: s.hp }; });
+        spawnSpires(T.player.x, T.player.z, true, st);
+        var left = 0;
+        for (var q = 0; q < T.spires.length; q++) if (T.spires[q].alive) left++;
+        T.weaponTip = '复活桩已转移至附近 · 剩余 ' + left + ' 座'; T.weaponTipT = 2200;
+      }
+    }
+    var alive = aliveEnemyCount();
+    for (var j = 0; j < T.spires.length; j++) {
+      var sp = T.spires[j], u = sp.mesh.userData;
+      var ph = T.elapsed / 1000 * 2 + u.phase;
+      if (sp.alive) {
+        u.coreMat.emissiveIntensity = 0.65 + Math.sin(ph) * 0.35;
+        u.beacon.scale.setScalar(0.85 + Math.sin(ph * 1.6) * 0.25);
+        u.ring.rotation.z += dt * 0.0006;
+        sp.t += dt;
+        if (sp.t >= SPIRE_INTERVAL) {
+          sp.t -= SPIRE_INTERVAL;
+          if (alive < T.maxEnemies) { spawnEnemy(sp); alive++; T.spireSpawned++; }
+        }
+      } else {
+        sp.deadT += dt;
+        sp.mesh.rotation.z = Math.min(1.25, sp.deadT / 700) * 1.25;
+      }
+    }
+  }
+
   /* ---------- 敌人 ---------- */
-  function spawnEnemy() {
+  // from 省略 = 旧的「玩家周围远处」生成（调试兼容）；传复活桩 = 在桩四周随机复活
+  function spawnEnemy(from) {
     var e = {
       mesh: makeSoldier(['#6f7a4a', '#7a7050', '#5a6a5a', '#7a6048'][Math.floor(rnd() * 4)]),
       hp: 100, maxHp: 100, fireT: 600 + rnd() * 1800,
       walk: rnd() * 6, dead: false, deadT: 0, hitT: 0,
       strafe: (rnd() - 0.5) * 2
     };
-    // 在玩家周围远处生成（无边界），并尽量避开掩体与保证有视线
-    var a = rnd() * Math.PI * 2, dist = 26 + rnd() * 24, ex = 0, ez = 0;
+    var cx = from ? from.x : T.player.x, cz = from ? from.z : T.player.z;
+    var minD = from ? 2.5 : 26, spanD = from ? 5.5 : 24;
+    var a = rnd() * Math.PI * 2, dist = minD, ex = cx, ez = cz;
     for (var t = 0; t < 10; t++) {
-      a = rnd() * Math.PI * 2; dist = 26 + rnd() * 24;
-      ex = T.player.x + Math.sin(a) * dist;
-      ez = T.player.z + Math.cos(a) * dist;
+      a = rnd() * Math.PI * 2; dist = minD + rnd() * spanD;
+      ex = cx + Math.sin(a) * dist;
+      ez = cz + Math.cos(a) * dist;
       if (collideAt(ex, ez, 1.1)) continue;
-      var eyeP = new THREE.Vector3(T.player.x, 1.5, T.player.z);
-      if (lineBlocked(eyeP, new THREE.Vector3(ex, 1.35, ez))) continue;
+      if (!from) {
+        var eyeP = new THREE.Vector3(T.player.x, 1.5, T.player.z);
+        if (lineBlocked(eyeP, new THREE.Vector3(ex, 1.35, ez))) continue;
+      }
       break;
     }
     e.mesh.position.set(ex, 0, ez);
     e.mesh.rotation.y = a;
+    e.fromSpire = from ? from.id : 0;    // 记录复活来源，便于调试与统计
     T.scene.add(e.mesh);
     T.enemies.push(e);
   }
@@ -1108,7 +1262,9 @@
     T.camera.fov = 72; T.camera.updateProjectionMatrix();   // 重开时不要残留上局的高倍镜窄视野
     T.canted = false; T.cantedT = 0; T.adsBlend = 0; T.laserHit = null;
     killAllEnemies();
-    for (var i = 0; i < 4; i++) spawnEnemy();
+    T.spireSpawned = 0; T.spireRelocT = 0;
+    spawnSpires(T.player.x, T.player.z);                                   // 开局随机 3 处出现复活桩
+    for (var i = 0; i < SPIRE_START_ENEMIES; i++) spawnEnemy(T.spires[i % SPIRE_COUNT]);   // 随桩一并出现 13 名敌人
     T.active = true;
     T.canvas.style.display = 'block';
     if (T.bodyMesh) T.bodyMesh.visible = true;
@@ -1131,6 +1287,7 @@
     if (T.worldLaser) { T.worldLaser.beam.visible = false; T.worldLaser.dot.visible = false; }
     clearBlood();
     clearPickups();
+    clearSpires();
     cursor(false);
     releaseLock();
   }
@@ -1534,6 +1691,7 @@
 
     var targets = [];
     for (var e = 0; e < T.enemies.length; e++) if (!T.enemies[e].dead) targets.push(T.enemies[e].mesh);
+    for (var si = 0; si < T.spires.length; si++) if (T.spires[si].alive) targets.push(T.spires[si].mesh);   // 复活桩可射毁
     // 掩体是实体：子弹打在掩体上会停下，不会穿过去打到后面的敌人
     var blockers = T.obstaclesOn ? obstacleMeshes() : [];
     if (blockers.length) syncObstacles();
@@ -1570,10 +1728,14 @@
         var hitObj = hits[0].object;
         var isCover = blockers.indexOf(hitObj) >= 0;
         if (!isCover) {
-          for (var k = 0; k < T.enemies.length; k++) {
-            if (isChildOf(hitObj, T.enemies[k].mesh)) {
-              damageEnemy(T.enemies[k], w.dmg * modMul('dmg', 150), hitObj, hits[0].point);
-              break;
+          var sp = spireOf(hitObj);
+          if (sp) damageSpire(sp, w.dmg * modMul('dmg', 150));   // 打掉复活桩 → 该桩停止刷怪
+          else {
+            for (var k = 0; k < T.enemies.length; k++) {
+              if (isChildOf(hitObj, T.enemies[k].mesh)) {
+                damageEnemy(T.enemies[k], w.dmg * modMul('dmg', 150), hitObj, hits[0].point);
+                break;
+              }
             }
           }
         }
@@ -2018,11 +2180,8 @@
     // 水面流动
     if (T.mats.sea && T.mats.sea.map) T.mats.sea.map.offset.x += dt * 0.00002;
 
-    // 补充敌人
-    T.spawnT += dt;
-    var alive = 0;
-    for (var a = 0; a < T.enemies.length; a++) if (!T.enemies[a].dead) alive++;
-    if (T.spawnT > 2600 && alive < T.maxEnemies) { T.spawnT = 0; spawnEnemy(); }
+    // 复活桩接管全部增援：每座桩每 3 秒在四周复活 1 名敌人，旧的「玩家附近随机补充」已停用
+    updateSpires(dt);
   }
 
   function updateEnemies(dt) {
@@ -2360,8 +2519,12 @@
       txt('经典检视 · ' + clabel, VW / 2, VH / 2 + 70, '#c9d6b0', 16, 'center');
     }
 
-    // 击杀 / 视角提示
+    // 击杀 / 复活桩 / 视角提示
     txt('击杀 ' + T.killCount, 20, 30, '#e0a04a', 15);
+    var spLeft = 0;
+    for (var spi = 0; spi < T.spires.length; spi++) if (T.spires[spi].alive) spLeft++;
+    txt('复活桩 ' + spLeft + '/' + T.spires.length + ' · 敌军 ' + aliveEnemyCount() + '/' + T.maxEnemies +
+        ' · 每座 3 秒增援（打掉桩可停刷）', 20, 52, spLeft ? '#e0805a' : '#9fc08a', 12);
     txt(T.firstPerson ? '第一人称' : '越肩视角', VW - 20, 30, '#8fd8a0', 13, 'right');
     if (T.viewTipT > 0) txt(T.viewTip, VW / 2, 60, '#e8e0c0', 20, 'center');
     if (T.weaponTipT > 0) txt(T.weaponTip, VW / 2, 88, '#f0c060', 16, 'center');
@@ -2504,13 +2667,26 @@
     toggleView: toggleView,
     selectWeapon: selectWeapon,
     cycleWeapon: cycleWeapon,
+    // 复活桩调试接口（回归测试用）
+    spawnSpires: function (states) { spawnSpires(T.player.x, T.player.z, true, states); return T.spires.length; },
+    damageSpire: function (i, dmg) { var s = T.spires[i]; if (!s) return false; damageSpire(s, dmg == null ? 1000 : dmg); return true; },
+    spireTick: function (dt) { updateSpires(dt == null ? SPIRE_INTERVAL : dt); return T.spireSpawned; },
+    movePlayer: function (x, z) { T.player.x = x; T.player.z = z; return true; },
+    viewSpire: function (i, dist) {
+      var s = T.spires[i]; if (!s) return false;
+      var d = dist || 9, a = rnd() * Math.PI * 2;
+      T.player.x = s.x + Math.sin(a) * d; T.player.z = s.z + Math.cos(a) * d;
+      var dx = s.x - T.player.x, dz = s.z - T.player.z;
+      T.player.yaw = Math.atan2(dx, -dz); T.player.pitch = -0.03;
+      return true;
+    },
     pause: pause,
     resume: resume,
     togglePause: togglePause,
     clickPause: handlePauseClick,
     enemyInfo: function () {
       return T.enemies.map(function (e) {
-        return { hp: Math.round(e.hp), dead: e.dead, x: +e.mesh.position.x.toFixed(2), z: +e.mesh.position.z.toFixed(2), hitT: Math.round(e.hitT) };
+        return { hp: Math.round(e.hp), dead: e.dead, x: +e.mesh.position.x.toFixed(2), z: +e.mesh.position.z.toFixed(2), hitT: Math.round(e.hitT), fromSpire: e.fromSpire || 0 };
       });
     },
     // 确定性击杀（回归测试用）：走与真实命中完全相同的 damageEnemy 路径，保证会掉落子弹包
@@ -2690,6 +2866,11 @@
         walkPhase: +T.walkPhase.toFixed(2), moveAmt: +T.moveAmt.toFixed(3),
         obstacles: T.obstacles.length, deathBtns: T.deathBtns.length,
         enemies: T.enemies.length, kills: T.killCount,
+        spires: T.spires.map(function (s) {
+          return { id: s.id, x: +s.x.toFixed(1), z: +s.z.toFixed(1), alive: s.alive,
+                   hp: Math.round(s.hp), t: Math.round(s.t) };
+        }),
+        spireSpawned: T.spireSpawned, spireCount: T.spires.length, maxEnemies: T.maxEnemies,
         pickups: T.pickups.length, reserve: reserveCount(),
         hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
         hitPart: T.hitPart, hitBars: T.hitBars, hitColor: T.hitKill > 0 ? 'red' : 'white',
