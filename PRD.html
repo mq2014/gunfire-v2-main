@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>枪林弹雨 V2（3D 版）· 产品需求文档</title>
+<style>
+  :root{
+    --bg:#141210; --panel:#1c1916; --panel2:#221e1a; --line:#392f27;
+    --text:#e8e2d8; --muted:#9a9084; --gold:#e0c890; --red:#e0523c;
+    --green:#7ec98a; --blue:#7fb2d8; --amber:#e0b060;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.75 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+  a{color:var(--gold);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{display:flex;max-width:1400px;margin:0 auto}
+  nav{width:236px;flex:none;position:sticky;top:0;height:100vh;overflow:auto;background:var(--panel);border-right:1px solid var(--line);padding:26px 18px}
+  nav .brand{font-size:17px;font-weight:700;letter-spacing:2px;color:var(--gold);margin-bottom:4px}
+  nav .sub{font-size:11px;color:var(--muted);margin-bottom:22px;letter-spacing:1px}
+  nav a{display:block;padding:6px 10px;color:var(--muted);font-size:13px;border-left:2px solid transparent;border-radius:0 4px 4px 0}
+  nav a:hover{background:var(--panel2);color:var(--text);text-decoration:none;border-left-color:var(--red)}
+  nav .grp{margin:14px 0 6px;font-size:11px;color:#6f655b;letter-spacing:2px;text-transform:uppercase}
+  main{flex:1;min-width:0;padding:0 46px 90px;max-width:1100px}
+  header.cover{padding:64px 0 40px;border-bottom:1px solid var(--line);margin-bottom:14px}
+  .eyebrow{font-size:12px;letter-spacing:4px;color:var(--red);margin-bottom:16px}
+  h1{font-size:42px;line-height:1.25;margin:0 0 12px;letter-spacing:4px;font-weight:700}
+  .lead{font-size:16px;color:var(--muted);max-width:760px;margin:0 0 24px}
+  .badges{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:24px}
+  .badge{font-size:12px;padding:5px 12px;border:1px solid var(--line);border-radius:3px;background:var(--panel);color:var(--gold)}
+  .badge.red{border-color:#6a3028;color:#f08b78}
+  .badge.green{border-color:#2f5240;color:var(--green)}
+  .ctas{display:flex;gap:10px;flex-wrap:wrap}
+  .btn{display:inline-block;padding:10px 18px;font-size:13px;border:1px solid var(--gold);color:var(--gold);border-radius:3px}
+  .btn:hover{background:var(--gold);color:#141210;text-decoration:none}
+  .btn.ghost{border-color:var(--line);color:var(--muted)}
+  section{padding:42px 0 10px;scroll-margin-top:20px;border-bottom:1px solid #241f1b}
+  h2{font-size:24px;letter-spacing:2px;margin:0 0 8px;color:var(--gold);display:flex;align-items:baseline;gap:12px}
+  h2 .num{font-size:13px;color:var(--red);letter-spacing:1px;font-family:ui-monospace,Consolas,monospace}
+  h3{font-size:17px;margin:28px 0 10px;color:#f0e6d4}
+  p{margin:10px 0;color:#cfc7ba}
+  .desc{color:var(--muted);font-size:14px;margin-bottom:18px}
+  table{width:100%;border-collapse:collapse;margin:14px 0 22px;font-size:13px;background:var(--panel)}
+  th,td{border:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--gold);font-weight:600;white-space:nowrap}
+  td code,.mono,code{font-family:ui-monospace,Consolas,"Courier New",monospace;font-size:12px;color:#d9c79f}
+  tbody tr:hover{background:#241f1a}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:16px 0 24px}
+  .card{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--red);border-radius:4px;padding:16px 18px}
+  .card h4{margin:0 0 8px;font-size:14px;color:var(--gold);letter-spacing:1px}
+  .card p{font-size:13px;color:var(--muted);margin:0 0 8px}
+  .card .ok{font-size:12px;color:var(--green);border-top:1px dashed var(--line);padding-top:8px;margin-top:8px}
+  .flow{background:#0f0e0c;border:1px solid var(--line);border-radius:4px;padding:20px;overflow:auto;margin:16px 0 24px}
+  .flow pre{margin:0;font:12px/1.9 ui-monospace,Consolas,monospace;color:#c8b98f;white-space:pre}
+  .tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:2px;background:#2c241d;color:var(--gold);margin-right:4px}
+  .p0{background:#4a211c;color:#ff9a86}.p1{background:#4a3a18;color:#ffd479}.p2{background:#1f3540;color:#8fc6e0}.p3{background:#2a2a2a;color:#aaa}
+  .note{border-left:3px solid var(--gold);background:var(--panel);padding:12px 16px;margin:16px 0 24px;color:var(--muted);font-size:13px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:18px 0 26px}
+  .kpi{background:var(--panel);border:1px solid var(--line);padding:14px;text-align:center;border-radius:4px}
+  .kpi b{display:block;font-size:26px;color:var(--gold);line-height:1.3}
+  .kpi span{font-size:12px;color:var(--muted)}
+  ul{margin:10px 0 20px;padding-left:22px;color:#cfc7ba}li{margin:5px 0}
+  footer{padding:36px 0;color:#6f655b;font-size:12px}
+  @media(max-width:900px){nav{display:none}main{padding:0 20px 60px}h1{font-size:30px}}
+  @media print{nav,.ctas{display:none}body{background:#fff;color:#222}main{max-width:none;padding:0}table,.card{background:#fff}th{background:#eee;color:#333}h2,h3,h1{color:#222}p,li{color:#333}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <div class="brand">枪 林 弹 雨</div>
+  <div class="sub">PRD v2.1-hq-loot · 2026-12-20</div>
+  <div class="grp">概览</div>
+  <a href="#s1">1 产品概述</a>
+  <a href="#s2">2 版本范围与基线</a>
+  <a href="#s3">3 流程与页面结构</a>
+  <div class="grp">需求与规格</div>
+  <a href="#s4">4 功能需求 FR</a>
+  <a href="#s5">5 数值设计</a>
+  <a href="#s6">6 操作与交互</a>
+  <div class="grp">实现与质量</div>
+  <a href="#s7">7 技术架构</a>
+  <a href="#s8">8 非功能需求</a>
+  <a href="#s9">9 验收与回归</a>
+  <a href="#s10">10 已知问题与规划</a>
+  <div class="grp">附录</div>
+  <a href="#sa">A 术语表</a>
+  <a href="#sb">B 参考</a>
+</nav>
+
+<main>
+<header class="cover">
+  <div class="eyebrow">PRODUCT REQUIREMENTS DOCUMENT</div>
+  <h1>枪林弹雨 V2<br>3D 版 · 产品需求文档</h1>
+  <p class="lead">一款免安装、打开浏览器即玩的网页越肩第三人称战术射击游戏。本版本彻底删除 2D 横版，所有战斗入口统一进 <code>tps3d.js</code> 一套越肩 3D 战场，并保留地图数据、选关、商城、仓库、好友与后端能力。</p>
+  <div class="badges">
+    <span class="badge">v2.1-hq-loot</span>
+    <span class="badge">2026-12-13</span>
+    <span class="badge green">已上线可玩</span>
+    <span class="badge red">2D 已删除</span>
+    <span class="badge">commit 58cfda4</span>
+  </div>
+  <div class="ctas">
+    <a class="btn" href="https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213full3d" target="_blank">打开在线游戏</a>
+    <a class="btn ghost" href="PRD.md">Markdown 权威版</a>
+  </div>
+</header>
+
+<section id="s1">
+  <h2><span class="num">01</span>产品概述</h2>
+  <p class="desc">现状基线型 PRD：以当前已实现版本为准，未实现事项统一放到第 10 章，不混入需求描述。</p>
+  <div class="kpis">
+    <div class="kpi"><b>1</b><span>战斗引擎（TPS3D）</span></div>
+    <div class="kpi"><b>2</b><span>出击最多携枪</span></div>
+    <div class="kpi"><b>7</b><span>把可用枪 / 改枪位</span></div>
+    <div class="kpi"><b>43</b><span>个通用配件</span></div>
+    <div class="kpi"><b>18</b><span>关战役地图</span></div>
+    <div class="kpi"><b>3</b><span>座复活桩</span></div>
+    <div class="kpi"><b>20</b><span>个后端 API</span></div>
+  </div>
+  <h3>本版本四个目标</h3>
+  <div class="grid">
+    <div class="card"><h4>单一战斗引擎</h4><p>移除 2D 渲染与玩法状态机，只保留 <code>tps3d.js</code>，消除双引擎行为不一致。</p></div>
+    <div class="card"><h4>保留既有资产</h4><p>地图数据、选关界面、商城、仓库、背包、枪箱、好友、登录、1V1 房间、后端接口全部保留。</p></div>
+    <div class="card"><h4>强化战术深度</h4><p>配装 / 改枪 / ADS 提速 / 腰射三档 / 三段部位伤害 / 可摧毁复活桩。</p></div>
+    <div class="card"><h4>可持续验证</h4><p><code>TPS3D._debug</code> + headless CDP 回归脚本，核心规则可自动化验收。</p></div>
+  </div>
+  <h3>目标用户与场景</h3>
+  <table><thead><tr><th>用户</th><th>场景</th><th>核心诉求</th></tr></thead><tbody>
+    <tr><td>休闲试玩者</td><td>打开链接 → 游客试玩 → 直接开战</td><td>零门槛、无需注册、几秒内进入战斗</td></tr>
+    <tr><td>战术射击爱好者</td><td>配装 / 改枪 → 选关选难度 → 长时间对局</td><td>配件收益、开镜手感、掩体与探头、爆头反馈、复活桩压制策略</td></tr>
+    <tr><td>评审 / 维护者</td><td>查看在线版与仓库、跑回归脚本、查后台统计</td><td>功能完整度、代码可读性、可验证性、文档与实现一致</td></tr>
+  </tbody></table>
+  <h3>产品边界</h3>
+  <table><thead><tr><th>包含</th><th>不包含</th></tr></thead><tbody>
+    <tr><td>单机 3D 战斗、出击配装、改枪台、商城 / 仓库 / 背包、账号与游客、好友与黑名单、在线状态、1V1 邀请与房间（D1 轮询）、统计与封禁后台、操作说明</td><td>任何 2D 模式或 2D 回退；服务器权威实时多人；18 张 tile 地图的 3D 地形重建；音效、手柄 / 触屏适配、内购、运营级安全；火箭筒与超强火箭筒（已彻底删除）</td></tr>
+  </tbody></table>
+  <div class="note">地图数据 <code>LEVELS</code> / <code>genWorld()</code> 作为地图数据与选关元数据保留；3D 战场为程序化写实港口场景，选关结果以 <code>tpsMission</code> 参数影响敌方强度、复活桩环带与 HUD 显示。</div>
+</section>
+
+<section id="s2">
+  <h2><span class="num">02</span>版本范围与现状基线</h2>
+  <h3>本版本变更（2D → 3D）</h3>
+  <table><thead><tr><th>项</th><th>变更</th></tr></thead><tbody>
+    <tr><td>删除</td><td>2D 横版渲染、2D 状态机 <code>play / pause / dead / result / spectate</code>、2D 物理与子弹模拟、<code>battle3d.js</code>（897 行）、<code>#gl</code> canvas、模式角标、2D 只读观战</td></tr>
+    <tr><td>删除规模</td><td><code>index.html</code> 由 5426 行降至约 3334 行（23 个 2D 绘制函数 + 64 个不可达函数）</td></tr>
+    <tr><td>统一入口</td><td><code>startGame / startCampaign / startFunGame / startDuel / startRealDuel</code> 与商城 / 选枪页全部转发 <code>enterTPS()</code> → <code>TPS3D.start(weapon, preset, mission)</code></td></tr>
+    <tr><td>画布</td><td>仅 <code>#tpsgl</code>（Three.js 战场）+ 透明覆盖的 <code>#cv</code>（HUD / 菜单 / 按钮命中）</td></tr>
+    <tr><td>传参与兜底</td><td>新增 <code>tpsMission</code>；主循环遇残留 2D 状态自愈到 <code>home</code>，绝不回退 2D 画面</td></tr>
+  </tbody></table>
+  <h3>三套部署环境差异</h3>
+  <table><thead><tr><th>环境</th><th>地址</th><th>更新方式</th><th>后端</th></tr></thead><tbody>
+    <tr><td>GitHub Pages</td><td><code>mq2014.github.io/gunfire-v2-main/</code></td><td>随 <code>main</code> 分支自动更新，当前为最新版</td><td>无（纯静态，单机可玩）</td></tr>
+    <tr><td>官网（Cloudflare Pages）</td><td><code>rainofbullets.aicreatehome.com</code></td><td>独立部署，需单独同步才含本轮改动</td><td>有（Functions + D1）</td></tr>
+    <tr><td>WorkBuddy 应用分享版</td><td><code>gunfire-3d-tps.app.workbuddy.host</code></td><td>独立部署，需重新发布</td><td>无</td></tr>
+  </tbody></table>
+  <div class="note">GitHub Pages 的 <code>cname</code> 仍为 <code>null</code>，官网域名为独立站点，二者不自动同步。</div>
+</section>
+
+<section id="s3">
+  <h2><span class="num">03</span>用户流程与页面结构</h2>
+  <div class="flow"><pre>登录页（游客试玩 / 登录注册）
+  → 大厅 home
+      ├─ 出击配装 tpsloadout（最多 2 把枪） ──┐
+      ├─ 枪箱 · 改枪台 gunsmith（7 槽配件）  │
+      ├─ 选择关卡 levelselect / 跑酷选关      │ → enterTPS(opts)
+      ├─ 商城 shop → 仓库 warehouse / 背包 bag│    → setTpsMission()
+      ├─ 好友 friends → 1V1 房间 duel        │    → TPS3D.start()
+      └─ 操作说明 manual                     ──┘
+  → 战斗 state='tps'（唯一战斗状态）
+      → 击杀 → 掉补给包 → 拾取 → 复活桩增援 → 摧毁桩 / 阵亡
+  → 结算（再来一局 / 退出大厅，8 秒后自动回大厅）
+  → 商城消费金币 / 仓库整理 / 改枪 → 下一局</pre></div>
+  <h3>单局战斗循环</h3>
+  <ul>
+    <li><code>TPS3D.start()</code> 读取 mission / 配装 / 配件，重置玩家（HP 1000），生成 3 座复活桩与 13 名敌人。</li>
+    <li>玩家利用掩体 / 探头 / 开镜 / 侧瞄与 2 把枪交战；每座活桩每 3 秒增援 1 敌，活敌上限 18。</li>
+    <li>击杀：白色 hitmarker → 击杀变红、得 2 金币、必掉 1 个补给包。</li>
+    <li>拾取：1.8m 内自动，站上去 50% 回 100 血 / 50% +50 备弹；补给点不消失，空格跳跃开物资箱。</li>
+    <li>策略：摧毁复活桩（HP 100）切断该桩增援；跑离最近桩 &gt; 62m 时三桩重部署（已毁桩不复原）。</li>
+    <li>阵亡：冻结、镜头侧倒、释放鼠标、显示击杀数与存活时间，8 秒后自动回大厅。</li>
+  </ul>
+  <h3>页面状态清单（16 个）</h3>
+  <table><thead><tr><th>state</th><th>页面</th><th>返回路径</th></tr></thead><tbody>
+    <tr><td><code>login</code></td><td>登录 / 注册 / 游客试玩</td><td>进入 <code>home</code></td></tr>
+    <tr><td><code>home</code></td><td>大厅（8 项菜单）</td><td>退出登录回 <code>login</code></td></tr>
+    <tr><td><code>tpsloadout</code></td><td>出击配装</td><td>ESC → <code>home</code></td></tr>
+    <tr><td><code>levelselect</code> / <code>funlevelselect</code></td><td>18 关选关 / 10 阶跑酷选关</td><td>ESC → <code>home</code></td></tr>
+    <tr><td><code>weaponselect</code> / <code>diffselect</code></td><td>选枪页 / 难度选择</td><td>ESC → <code>home</code> / → <code>shop</code></td></tr>
+    <tr><td><code>gunsmith</code></td><td>改枪台</td><td>ESC → 来源页</td></tr>
+    <tr><td><code>shop</code> / <code>warehouse</code> / <code>bag</code></td><td>商城 / 仓库 / 背包</td><td>ESC 逐层返回</td></tr>
+    <tr><td><code>manual</code> / <code>friends</code> / <code>duel</code> / <code>mvscreen</code></td><td>说明书 / 好友 / 1V1 房间 / MVP</td><td>ESC 返回</td></tr>
+    <tr><td><code>tps</code></td><td>越肩 3D 战斗（含暂停与阵亡结算覆盖层）</td><td>ESC 暂停 → 退出大厅</td></tr>
+  </tbody></table>
+</section>
+
+<section id="s4">
+  <h2><span class="num">04</span>功能需求 FR</h2>
+  <p class="desc">15 组需求，验收标准以当前实现为事实基线，均可通过界面操作或 <code>TPS3D._debug.state()</code> 复核。</p>
+  <div class="grid">
+    <div class="card"><h4>FR-01 账号与登录</h4><p>登录 / 注册合并到 <code>/api/login</code>，游客免登录；token 存 <code>gf_token</code>，刷新恢复并上报 presence；SHA-256 加盐。</p><div class="ok">验收：游客可进战斗；刷新保持登录态；封禁账号被拒。</div></div>
+    <div class="card"><h4>FR-02 出击配装</h4><p>2 槽 / 7 枪，不重复占槽、可卸下、实时显示倍率与腰射精度；<code>gf_tps_pick</code> 持久化；战斗中仅 1/2 切换。</p><div class="ok">验收：传入 7 把被截断为 2；仅 Digit1-2 有效；HUD 显示两把枪名。</div></div>
+    <div class="card"><h4>FR-03 越肩 3D 核心</h4><p>越肩 / 第一人称、无限移动、指针锁定、360° 无死角无惯性、Q/E 探头、行走动画、实体碰撞与掩体挡弹。</p><div class="ok">验收：鼠标停视角即停；俯仰连续翻转不黑屏；相机高度 ≥0.55。</div></div>
+    <div class="card"><h4>FR-04 瞄准与射击</h4><p>左键腰射 / 右键 ADS / 倍镜真实放大 / ADS 提速 / X 侧瞄镭射 / 腰射三档散布 / 后坐上抬。</p><div class="ok">验收：state() 可读 zoom / adsFov / adsTau / hip；1×/4×/8× 收敛符合 τ 表。</div></div>
+    <div class="card"><h4>FR-05 武器换弹检视</h4><p>7 把独立 3D 模型；R 六段换弹动画、V 快速检视、J 三段检视；两枪分存弹匣与备弹。</p><div class="ok">验收：换弹期间开火无效；切枪后原枪弹匣读数保持。</div></div>
+    <div class="card"><h4>FR-06 部位伤害与反馈</h4><p>头 / 躯干 / 四肢命中盒，倍率 3 / 1 / 0.45；命中白色、击杀变红；爆头 8 杠、其余 4 杠。</p><div class="ok">验收：三部位伤害数字满足 3 : 1 : 0.45（含取整与最低伤害保护）。</div></div>
+    <div class="card"><h4>FR-07 复活桩与 AI</h4><p>3 桩随机布点、开局 13 敌、每桩 3 秒增援、上限 18、62m 重部署、桩可射毁；敌人巡逻追击 / 侧移 / 间歇射击。</p><div class="ok">验收：spireTick(3000) +3；毁一桩后 +2；18 停刷；真实射线可打桩。</div></div>
+    <div class="card"><h4>FR-08 补给与结算</h4><p>必掉 1 个不消失的补给点，站上去 50% 回 100 血 / 50% +50 备弹；按空格跳跃开物资箱，产出枪 / 护甲 / 子弹 / 血包 / 弹夹，F 血包、G 弹夹；击杀 +2 金币；红屏受击、阵亡结算、ESC 暂停。</p><div class="ok">验收：固定分支时生命差 100 或备弹差 50，拾取后箱子不消失且继续旋转；freezeEnemies() 隔离射击干扰；暂停完全冻结。</div></div>
+    <div class="card"><h4>FR-09 枪箱改枪</h4><p>7 槽 / 43 配件 / 10 属性，配件全枪通用、出厂底子不同；属性接入战斗数值，外观同步视图模型与第三人称枪。</p><div class="ok">验收：8 倍镜进图约 8° 视野且人物枪上有长镜筒；state() 与改枪台预览一致。</div></div>
+    <div class="card"><h4>FR-10 关卡与难度</h4><p>18 关 / 10 跑酷阶 / 3 难度；<code>setTpsMission()</code> 传参影响敌方强度、环带与 HUD；重开局保留 mission。</p><div class="ok">验收：第 6 关 + 地狱 → level=5 / diff=2 / enemyHp=160 / enemyDmg=30。</div></div>
+    <div class="card"><h4>FR-11 商城仓库背包</h4><p>商城标签与购买保留，左下新增背包入口，底部「开 始 3D 战 斗」；战场独立备弹不影响物资数据。</p><div class="ok">验收：商城 → 仓库 / 背包 / 改枪台正常；开始按钮进 tps 且指针可锁。</div></div>
+    <div class="card"><h4>FR-12 好友与在线状态</h4><p>账号查找、申请 / 接受 / 拒绝、黑名单；presence 心跳上报真值，<code>state==='tps'</code> 上报「游戏中」。</p><div class="ok">验收：好友与在线状态来自 /api/*，不出现模拟数据。</div></div>
+    <div class="card"><h4>FR-13 1V1 房间</h4><p>邀请 / 接受 / 拒绝 / 认输 / MVP；房间快照与子弹事件存 <code>duel_rooms</code>，D1 轮询同步；对战进 3D。</p><div class="ok">验收：邀请弹窗在非对局界面覆盖显示；轮询按节流周期运行。</div></div>
+    <div class="card"><h4>FR-14 统计与后台</h4><p>全站统计、用户名单、封禁 / 解封、黑名单；<code>logged_in_at</code> 与 <code>ever_played</code> 支撑统计口径。</p><div class="ok">验收：后台可读统计与名单，封禁后该账号登录被拒。</div></div>
+    <div class="card"><h4>FR-15 说明书与 HUD</h4><p>6 页说明书同步最新表述；HUD 含准心、生命 / 备弹、双枪槽位、桩与敌军计数、关卡难度、视角、探头、换弹进度、命中反馈。</p><div class="ok">验收：开局提示约 7 秒淡出，不长期遮挡准心。</div></div>
+  </div>
+</section>
+
+<section id="s5">
+  <h2><span class="num">05</span>数值设计</h2>
+  <h3>5.1 武器表（8 条目 / 7 把可配装）</h3>
+  <table><thead><tr><th>key</th><th>名称</th><th>弹匣</th><th>射速</th><th>伤害</th><th>弹丸</th><th>散布</th><th>射程</th><th>换弹</th><th>3D 特征</th></tr></thead><tbody>
+    <tr><td><code>pistol</code></td><td>手枪</td><td>10</td><td>280</td><td>10</td><td>1</td><td>0.025</td><td>520</td><td>900</td><td>短小枪身</td></tr>
+    <tr><td><code>shotgun</code></td><td>霰弹枪</td><td>10</td><td>780</td><td>10</td><td>5</td><td>0.20</td><td>280</td><td>1200</td><td>双管木质泵动</td></tr>
+    <tr><td><code>mg</code></td><td>机枪</td><td>125</td><td>67</td><td>20</td><td>1</td><td>0.085</td><td>640</td><td>2000</td><td>大弹鼓 + 两脚架</td></tr>
+    <tr><td><code>bounce</code></td><td>反弹枪</td><td>100</td><td>180</td><td>10</td><td>1</td><td>0.03</td><td>560</td><td>1500</td><td>发光线圈，反弹 10 / 溅射 5</td></tr>
+    <tr><td><code>sniper</code></td><td>狙击枪</td><td>5</td><td>1300</td><td>85</td><td>1</td><td>0.004</td><td>920</td><td>1600</td><td>木托 + 超长镜，穿透 2</td></tr>
+    <tr><td><code>smg</code></td><td>冲锋枪</td><td>40</td><td>85</td><td>9</td><td>1</td><td>0.13</td><td>360</td><td>1400</td><td>折叠托</td></tr>
+    <tr><td><code>rifle</code></td><td>突击步枪</td><td>30</td><td>130</td><td>18</td><td>1</td><td>0.05</td><td>600</td><td>1500</td><td>标准步枪</td></tr>
+    <tr><td><code>knife</code></td><td>刀（近战）</td><td>0</td><td>1000</td><td>0</td><td>1</td><td>0</td><td>34</td><td>0</td><td>不进入 3D 配装</td></tr>
+  </tbody></table>
+  <h3>5.2 关卡、难度与敌方强度</h3>
+  <table><thead><tr><th>项</th><th>值</th></tr></thead><tbody>
+    <tr><td>战役地图 / 跑酷阶 / 难度</td><td>18 关 <code>LEVELS</code> / 10 阶 <code>FUN_LEVELS</code> / 3 档 <code>easy hard hell</code></td></tr>
+    <tr><td>敌方血量</td><td><code>enemyHp = 100 + level × 6 + diff × 15</code></td></tr>
+    <tr><td>敌方伤害</td><td><code>enemyDmg = 18 + level × 1.2 + diff × 3</code></td></tr>
+    <tr><td>复活桩环带</td><td><code>ring = 20 + mission.level × 1.8</code>，再叠加 <code>rnd() × 22</code></td></tr>
+    <tr><td>示例</td><td>第 6 关（level=5）+ 地狱（diff=2）→ <code>enemyHp=160 / enemyDmg=30</code></td></tr>
+  </tbody></table>
+  <h3>5.3 ADS 开镜数值</h3>
+  <table><thead><tr><th>公式 / 参数</th><th>值</th></tr></thead><tbody>
+    <tr><td>帧率无关收敛</td><td><code>adsK = 1 - exp(-dt / adsTau)</code></td></tr>
+    <tr><td>高倍加速</td><td><code>zoomAccel = 1 + min(1.4, (zoom-1) × 0.20)</code> → 4× 1.6×、8× 2.4×</td></tr>
+    <tr><td>配件影响</td><td><code>adsAttr</code> 钳制 0.82 ~ 1.25（避免 8 倍镜 -22 属性惩罚抵消提速）</td></tr>
+    <tr><td>时间常数</td><td><code>adsTau = max(8, 40 / adsAttr / zoomAccel)</code> ms</td></tr>
+    <tr><td>实测 τ</td><td>1× 约 43ms、4× 约 30ms、8× 约 20ms（旧版 8× 约 150ms，提速约 7 倍）</td></tr>
+    <tr><td>视野 / FOV 收敛</td><td><code>adsFov = clamp(60/zoom, 8, 46)</code>；未开镜 72°、侧瞄 66°；<code>fovK = 1-exp(-dt/max(6, adsTau×0.68))</code></td></tr>
+    <tr><td>视图模型抬枪</td><td>24ms（原 70ms）</td></tr>
+  </tbody></table>
+  <h3>5.4 腰射三档 / 5.5 伤害反馈 / 5.6 战场数值</h3>
+  <table><thead><tr><th>类别</th><th>数值</th></tr></thead><tbody>
+    <tr><td>腰射档位</td><td>近距 ≤12m ×1.0 / 中距 12–26m ×2.2 / 远距 &gt;26m ×4.2</td></tr>
+    <tr><td>腰射精度</td><td><code>hipPct = 34 + 配件加成</code>，封顶 88%；<code>hipSpreadMul = (1.45 - hipPct/100×1.05) × 档位倍率</code></td></tr>
+    <tr><td>部位倍率</td><td>头 3.0（8 杠 hitmarker）/ 躯干 1.0（4 杠）/ 四肢 0.45（4 杠）；命中白、击杀红 <code>#ff3b30</code></td></tr>
+    <tr><td>复活桩</td><td>3 座 × 100 HP；间距 ≥15m；开局 13 敌；每桩 3000ms 增援 1 敌；上限 18；62m 重部署</td></tr>
+    <tr><td>补给 / 生命 / 金币</td><td>必掉且不消失、50% 回 100 血 / 50% +50 备弹、1.8m 拾取、领取冷却 2.6s、开箱冷却 3s、上限 24 个；玩家 HP 初始与上限 1000；击杀 +2 金币</td></tr>
+    <tr><td>画质 / 装备</td><td>WebGL 与 HUD 双画布 2× 超采样（1920×1080）、贴图 256、阴影 2048、各向异性 8；护甲 0–3 级（减伤 65%）、背包 0/2/4/6 级（容量 2 + bag×2）</td></tr>
+    <tr><td>移动速度</td><td>步行 6.5 / 疾跑 11</td></tr>
+  </tbody></table>
+  <h3>5.7 配件槽位（合计 43）</h3>
+  <table><thead><tr><th>槽位</th><th>数量</th><th>特殊效果</th></tr></thead><tbody>
+    <tr><td>后握把 <code>rear</code> / 前握把 <code>fore</code> / 枪管 <code>barrel</code> / 后托 <code>stock</code> / 增高架 <code>riser</code> / 镭射 <code>laser</code></td><td>各 6</td><td>枪管改长度与枪口装置、无托去枪托、增高架抬镜筒、镭射解锁 X 侧瞄并决定光束颜色</td></tr>
+    <tr><td>倍镜 <code>scope</code></td><td>7</td><td><code>zoom</code> 1 / 1 / 1.5 / 3 / 4 / 6 / 8，决定倍率、镜筒长度与物镜口径</td></tr>
+  </tbody></table>
+</section>
+
+<section id="s6">
+  <h2><span class="num">06</span>操作与交互规格</h2>
+  <table><thead><tr><th>输入</th><th>行为</th><th>约束</th></tr></thead><tbody>
+    <tr><td>W/A/S/D、方向键 / Shift / 空格</td><td>自由移动 / 疾跑 / 跳跃</td><td>无边界 clamp；跳跃需在地面</td></tr>
+    <tr><td>鼠标移动</td><td>360° 转视角（右移视角右转）</td><td>停即停、无惯性、无俯仰上限</td></tr>
+    <tr><td>左键 / 右键 / 右键+左键</td><td>腰射 / 开镜 / 开镜射击</td><td>换弹、检视期间禁止开火；镜片透明、准心收进镜片</td></tr>
+    <tr><td>R / V / J</td><td>换弹 / 快速检视 / 经典三段检视</td><td>换弹期间禁止开火与切枪</td></tr>
+    <tr><td>T / Q / E / X</td><td>视角切换 / 左右探头 / 侧瞄镭射</td><td>X 需装镭射，换弹 / 检视期间不可切换</td></tr>
+    <tr><td>1 / 2、滚轮</td><td>在携带的 2 把枪间切换</td><td>仅 <code>Digit1-2</code> 生效</td></tr>
+    <tr><td>ESC</td><td>暂停 / 继续，恢复或隐藏鼠标</td><td>唯一显示光标的时机；250ms 去抖，pointerlockchange 兜底</td></tr>
+  </tbody></table>
+</section>
+
+<section id="s7">
+  <h2><span class="num">07</span>技术方案与架构</h2>
+  <div class="flow"><pre>浏览器
+  ├─ #tpsgl  Three.js WebGLRenderer（PBR / 程序化贴图 / 软阴影 / 集装箱木箱 / 水面与港口剪影）
+  │            └─ tps3d.js：场景、相机、输入、移动碰撞、Raycaster、敌人 AI、复活桩、补给、HUD、暂停结算
+  └─ #cv     Canvas 2D 透明覆盖层：菜单 / 商城 / 仓库 / 好友 / 按钮命中，战斗时仅画 HUD
+               └─ index.html 内联 JS：状态机、数据层、商城 / 仓库 / 改枪台 / 配装 / 后端请求
+
+Cloudflare Pages Functions（/api/*，20 个路由）
+  └─ D1 gunfire-db（users / friends / presence / duel_invites / duel_rooms）</pre></div>
+  <h3>关键文件与数据流</h3>
+  <table><thead><tr><th>文件</th><th>职责</th></tr></thead><tbody>
+    <tr><td><code>index.html</code></td><td>约 3334 行单文件：内联 CSS/JS、状态机、菜单、商城 / 仓库 / 好友 / 登录 / 说明书、地图数据、配装、枪箱、HUD 按钮命中</td></tr>
+    <tr><td><code>tps3d.js</code></td><td>唯一战斗引擎（约 2916 行），含 <code>_debug</code> 测试接口</td></tr>
+    <tr><td><code>vendor/three.min.js</code></td><td>本地 Three.js r149（离线可用）</td></tr>
+    <tr><td><code>functions/api/_auth.js</code></td><td>共享鉴权：SHA-256 加盐 + 无状态签名 token（不成路由）</td></tr>
+    <tr><td><code>functions/api/*.js</code></td><td>20 个 API 路由</td></tr>
+    <tr><td><code>schema.sql</code> / <code>wrangler.toml</code></td><td>D1 建表（5 张表 + 索引）/ Pages 项目 <code>gunfire-v2</code> 与 D1 绑定 <code>DB</code></td></tr>
+  </tbody></table>
+  <ul>
+    <li><b>任务参数</b>：选关 → <code>setTpsMission()</code> → <code>enterTPS()</code> → <code>TPS3D.start(wp, lo, mission)</code> → <code>enemyHp / enemyDmg / spireSpot() / HUD</code>。</li>
+    <li><b>配件属性</b>：<code>gf_gunmods</code> → <code>gunModStats(wk)</code> → <code>refreshMods() / modStat() / modMul()</code> → 战斗数值；<code>applyModVisuals() / applyWorldGun()</code> → 视图模型与第三人称枪。</li>
+    <li><b>补给</b>：<code>spawnAmmoPickup()</code> → <code>T.pickups</code> → <code>healFromPickup()</code> → 同步 <code>player.hp</code> 与 <code>T.player.hp</code>。</li>
+  </ul>
+  <h3>后端接口（20 个路由）</h3>
+  <table><thead><tr><th>方法</th><th>路径</th><th>用途</th></tr></thead><tbody>
+    <tr><td>POST</td><td><code>/api/login</code></td><td>登录 / 注册（合并接口）</td></tr>
+    <tr><td>GET</td><td><code>/api/profile</code> / <code>/api/users-lookup</code></td><td>用户资料 / 账号查找</td></tr>
+    <tr><td>GET</td><td><code>/api/friends</code> / <code>/api/friend-requests</code> / <code>/api/blacklist</code></td><td>好友列表 / 待处理申请 / 黑名单</td></tr>
+    <tr><td>POST</td><td><code>/api/friend-request</code> / <code>/api/friend-accept</code> / <code>/api/friend-reject</code></td><td>发送 / 接受 / 拒绝好友申请</td></tr>
+    <tr><td>POST</td><td><code>/api/presence</code></td><td>在线状态心跳上报</td></tr>
+    <tr><td>GET / POST</td><td><code>/api/duel-invites</code> / <code>/api/duel-invite</code></td><td>邀请轮询 / 发起邀请</td></tr>
+    <tr><td>POST</td><td><code>/api/duel-accept</code> / <code>/api/duel-decline</code> / <code>/api/duel-resign</code> / <code>/api/duel-spectate</code> / <code>/api/duel-tick</code></td><td>接受 / 拒绝 / 认输 / 观战 / 房间同步</td></tr>
+    <tr><td>GET</td><td><code>/api/stats</code> / <code>/api/stats-users</code></td><td>全站统计 / 用户名单统计</td></tr>
+    <tr><td>POST</td><td><code>/api/ban</code></td><td>封禁 / 解封</td></tr>
+  </tbody></table>
+  <div class="note">无独立 <code>register / logout / me</code> 路由；<code>_auth.js</code> 不是路由。GitHub Pages 为纯静态托管，上述接口需 Cloudflare Pages Functions + D1 部署。</div>
+  <h3>数据表与本地存储</h3>
+  <table><thead><tr><th>表 / key</th><th>关键字段</th></tr></thead><tbody>
+    <tr><td><code>users</code></td><td><code>name / account / pw_hash / salt / logged_in_at / ever_played / banned</code></td></tr>
+    <tr><td><code>friends</code></td><td><code>user_id / friend_id / status(pending|accepted)</code></td></tr>
+    <tr><td><code>presence</code></td><td><code>user_id / online / status(open|playing|offline) / updated_at</code></td></tr>
+    <tr><td><code>duel_invites</code></td><td><code>id / from_account / to_account / status / room_id / seed</code></td></tr>
+    <tr><td><code>duel_rooms</code></td><td><code>host_snap / guest_snap / host_bullets / guest_bullets / host_score / guest_score / phase / winner</code></td></tr>
+    <tr><td>localStorage</td><td><code>gf_token</code> / <code>gf_name</code> / <code>gf_tps_pick</code> / <code>gf_gunmods</code></td></tr>
+  </tbody></table>
+</section>
+
+<section id="s8">
+  <h2><span class="num">08</span>非功能需求</h2>
+  <table><thead><tr><th>维度</th><th>要求与现状</th></tr></thead><tbody>
+    <tr><td>性能</td><td>rAF 主循环 <code>dt = min(48, ts-lastT||16)</code>；ADS / FOV / 相机平滑按 dt 计算；对象池、程序化材质、远处掩体回收；<code>updateMatrixWorld(true)</code> 保证射线同步</td></tr>
+    <tr><td>兼容性</td><td>零构建；需 HTTP 打开（<code>python -m http.server 8000</code>），<code>file://</code> 会阻止 <code>tps3d.js</code> 且不会回退 2D；指针锁定不可用时降级贴边续转</td></tr>
+    <tr><td>可测试性</td><td><code>_debug.state()</code> 暴露 mission / spires / adsTau / zoom / hip / pointerLocked 等；<code>_debug</code> 提供 <code>spireTick / damageSpire / setPos / setEnemyDist / setMod</code> 等入口；4 个 CDP 回归脚本</td></tr>
+    <tr><td>可维护性</td><td>单一战斗引擎，2D 死代码已清理；说明书 / README / 工作日志与实现同步</td></tr>
+    <tr><td>安全（演示级）</td><td><code>SECRET</code> 硬编码可伪造 token；<code>ADMIN_PASS</code> 默认回落 <code>asdfghjkl</code>；stats 接口无鉴权；SHA-256 非慢哈希。整改清单见 <code>SECURITY.md</code></td></tr>
+  </tbody></table>
+</section>
+
+<section id="s9">
+  <h2><span class="num">09</span>验收与回归结果</h2>
+  <table><thead><tr><th>脚本</th><th>覆盖</th><th>结果</th></tr></thead><tbody>
+    <tr><td><code>cdp_full3d.mjs</code></td><td>2D 已删除、各入口进 TPS、关卡难度传参、仓库 / 背包 / 改枪台、补给点 50/50、开镜 τ 等 22 项</td><td><span class="tag" style="background:#1f4a32;color:#8fe0a8">22/22 · 0 JS 异常</span></td></tr>
+    <tr><td><code>cdp_loadout_ads.mjs</code></td><td>配装持久化 / 去重 / 截断、切枪限制、1×/4×/8× 收敛与收镜</td><td><span class="tag" style="background:#1f4a32;color:#8fe0a8">11/11</span></td></tr>
+    <tr><td><code>cdp_spires.mjs</code></td><td>3 桩布点、开局 13 敌、3 秒增援、摧毁停刷、上限 18、重部署、真实射线</td><td><span class="tag" style="background:#1f4a32;color:#8fe0a8">11/11</span></td></tr>
+    <tr><td><code>cdp_quality_loot.mjs</code></td><td>2× 画质、装备配装、50/50 拾取、不消失补给点、空格开箱、6 类奖励、F/G 消耗品（18 项）</td><td><span class="tag" style="background:#1f4a32;color:#8fe0a8">18/18</span></td></tr>
+    <tr><td><code>cdp_heal200.mjs</code></td><td>2D 时代脚本，依赖已删除的 tryPickup()/stepDrops()，已废弃</td><td><span class="tag" style="background:#4a3220;color:#d0a878">已废弃</span></td></tr>
+  </tbody></table>
+  <p>其他验收：<code>node --check tps3d.js</code> 与内联脚本语法校验通过；截图人工核对 3D 人物、武器、集装箱、复活桩计数、补给点开箱提示、配装 2/2；线上文件核对 <code>battle3dScript:false / tpsgl:true / tpsMission:true / statePlay:false / hp:100</code>；提交 <code>58cfda4</code> 已推 <code>origin/main</code> 且 GitHub API 一致。</p>
+</section>
+
+<section id="s10">
+  <h2><span class="num">10</span>已知问题、风险与后续规划</h2>
+  <table><thead><tr><th>优先级</th><th>事项</th><th>影响</th><th>建议</th></tr></thead><tbody>
+    <tr><td><span class="tag p0">P0</span></td><td><code>start()</code> 内 <code>clamp(m.level|0, 0, 9)</code> 与 18 关不一致</td><td>第 11–18 关的敌方强度与复活桩环带按第 10 关封顶</td><td>上限改为动态读取关卡数，补第 11–18 关 CDP 用例</td></tr>
+    <tr><td><span class="tag p0">P0</span></td><td>官网与 WorkBuddy 分享版独立部署</td><td>从官网进入可能仍是旧版本</td><td>单独同步；明确 GitHub Pages 才是随 main 自动更新的最新版</td></tr>
+    <tr><td><span class="tag p1">P1</span></td><td>演示级服务端凭据硬编码</td><td>可伪造 token、越权封禁、账号名单泄露</td><td>按 SECURITY.md 6 项整改，已公开 SECRET 必须轮换</td></tr>
+    <tr><td><span class="tag p1">P1</span></td><td>tile 地图数据保留但战场为程序化港口</td><td>「选择关卡」只影响参数与 HUD，不改变地形</td><td>若需真正 18 张 3D 地图，另立关卡地形生成需求（属新功能）</td></tr>
+    <tr><td><span class="tag p2">P2</span></td><td>无埋点 / 指标上报</td><td>产品指标多数只能本地观察</td><td>定义上报事件与接口，与统计后台鉴权一并整改</td></tr>
+    <tr><td><span class="tag p2">P2</span></td><td>1V1 为 D1 快照轮询</td><td>非服务端权威，有延迟与一致性限制</td><td>竞技化时评估 Durable Objects / WebSocket</td></tr>
+    <tr><td><span class="tag p2">P2</span></td><td>无音效、手柄与触屏适配</td><td>影响手感与移动端可玩性</td><td>独立版本需求评估</td></tr>
+    <tr><td><span class="tag p3">P3</span></td><td><code>index.html</code> 仍为约 3334 行单文件</td><td>大文件维护成本</td><td>渐进拆分数据层 / UI 层 / 网络层，注意零构建约束</td></tr>
+  </tbody></table>
+</section>
+
+<section id="sa">
+  <h2><span class="num">A</span>术语表</h2>
+  <table><thead><tr><th>术语</th><th>含义</th></tr></thead><tbody>
+    <tr><td>ADS / TPS</td><td>开镜瞄准 / 越肩第三人称射击（本项目特指 <code>TPS3D</code> 引擎）</td></tr>
+    <tr><td>复活桩</td><td>可射毁的敌方增援装置，3 座，每座每 3 秒生成 1 敌</td></tr>
+    <tr><td>补给包</td><td>击杀必掉的弹药箱，50% 回 100 血 / 50% +50 备弹</td></tr>
+    <tr><td>出击配装 / 改枪台</td><td>进图前最多 2 把枪（<code>tpsPick</code>）/ 7 槽 43 配件 10 属性的配置界面</td></tr>
+    <tr><td>腰射 / X 侧瞄</td><td>不开镜不侧瞄的直接射击（近 / 中 / 远三档）/ 装镭射后倾斜据枪，镭射方向即弹道</td></tr>
+    <tr><td>hitmarker</td><td>命中反馈，白色命中 / 红色击杀，爆头 8 杠、其余 4 杠</td></tr>
+    <tr><td>mission / presence</td><td>关卡 / 难度 / 模式参数对象 / 在线状态上报（open / playing / offline）</td></tr>
+  </tbody></table>
+</section>
+
+<section id="sb">
+  <h2><span class="num">B</span>参考</h2>
+  <ul>
+    <li>在线游玩：<a href="https://mq2014.github.io/gunfire-v2-main/index.html?v=20261213full3d" target="_blank">mq2014.github.io/gunfire-v2-main/</a></li>
+    <li>官网（独立部署）：<a href="https://rainofbullets.aicreatehome.com/" target="_blank">rainofbullets.aicreatehome.com</a></li>
+    <li>项目文件：<code>README.md</code> · <code>SECURITY.md</code> · <code>schema.sql</code> · <code>wrangler.toml</code></li>
+    <li>实现记录：<code>.workbuddy/memory/2026-12-13.md</code></li>
+  </ul>
+</section>
+
+<footer>枪林弹雨 V2（3D 版）· PRD v2.1-hq-loot · 2026-12-20 · 数值与 <a href="PRD.md">PRD.md</a> 同步；v2.1 完整增量见 PRD.md 第 11 节，Markdown 为唯一权威源。</footer>
+</main>
+</div>
+</body>
+</html>

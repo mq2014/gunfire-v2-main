@@ -15,7 +15,15 @@
   }
 
   var VW = 960, VH = 540;
+  /* 画质档：3D 场景在 devicePixelRatio 之上再超采样 2×（最低 2×，最高 3× 防爆显存）。
+   * 配合 index.html 的 HUD_SCALE=2，3D 与 2D 覆盖层都是 1920×1080 起步的真实像素。 */
+  var RENDER_SCALE = 2, TEX_SIZE = 256, SHADOW_SIZE = 2048;
   var T = {
+    quality: null,
+    // 出击装备：护甲等级 / 剩余抵挡次数、武器背包等级 / 物资容量、消耗品（血包 / 快速弹夹）
+    armor: 0, armorHp: 0, bagLv: 0, bagCap: 2, medkits: 0, mags: 0,
+    crateMsg: '', crateMsgT: 0, crateNear: null, crateRoll: -1,
+    testFreeze: false,           // 仅 _debug 使用：冻结敌人 AI / 增援，供自动化回归隔离射击干扰
     ready: false, active: false,
     renderer: null, scene: null, camera: null,
     canvas: null,
@@ -126,11 +134,50 @@
     (parent || T.scene).add(me); return me;
   }
   function cyl(rTop, rBot, h, m, x, y, z, parent, axis) {
-    var me = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, 14), m);
+    var me = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, 20), m);
     me.position.set(x, y, z);
     if (axis === 'x') me.rotation.z = Math.PI / 2;
     else if (axis === 'z') me.rotation.x = Math.PI / 2;
     me.castShadow = true; me.receiveShadow = true;
+    (parent || T.scene).add(me); return me;
+  }
+
+  /* ---------- 圆润人物构件：圆角盒 + 椭球 ----------
+   * 方块人（纯 BoxGeometry）在越肩镜头下会糊成一团硬边色块。
+   * softBox 把 BoxGeometry 的顶点推到「圆角盒」表面并重算法线，得到柔和连续的高光；
+   * ellipsoid 用缩放后的球体做头、肩、护膝等曲面。几何体按尺寸缓存：
+   * 全场 18 个敌人共用同一批 geometry，材质仍每士兵独立（闪白反馈需要）。 */
+  var ROUND_GEO = {}, ELL_GEO = {};
+  function softGeo(w, h, d, r) {
+    var key = [w, h, d, r].join('/');
+    if (ROUND_GEO[key]) return ROUND_GEO[key];
+    r = Math.max(0.001, Math.min(r, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001));
+    var g = new THREE.BoxGeometry(w, h, d, 6, 6, 6);
+    var p = g.attributes.position, hw = w / 2 - r, hh = h / 2 - r, hd = d / 2 - r;
+    for (var i = 0; i < p.count; i++) {
+      var vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
+      var cx = Math.max(-hw, Math.min(hw, vx)), cy = Math.max(-hh, Math.min(hh, vy)), cz = Math.max(-hd, Math.min(hd, vz));
+      var dx = vx - cx, dy = vy - cy, dz = vz - cz;
+      var len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+      p.setXYZ(i, cx + dx / len * r, cy + dy / len * r, cz + dz / len * r);
+    }
+    g.computeVertexNormals();
+    ROUND_GEO[key] = g;
+    return g;
+  }
+  function softBox(w, h, d, m, x, y, z, parent, r, part) {
+    var me = new THREE.Mesh(softGeo(w, h, d, r == null ? Math.min(w, h, d) * 0.28 : r), m);
+    me.position.set(x, y, z); me.castShadow = true; me.receiveShadow = true;
+    if (part) me.userData.part = part;
+    (parent || T.scene).add(me); return me;
+  }
+  function ellipsoid(rx, ry, rz, m, x, y, z, parent, seg, part) {
+    seg = seg || 20;
+    if (!ELL_GEO[seg]) ELL_GEO[seg] = new THREE.SphereGeometry(1, seg, Math.max(8, Math.round(seg * 0.75)));
+    var me = new THREE.Mesh(ELL_GEO[seg], m);
+    me.scale.set(rx, ry, rz);
+    me.position.set(x, y, z); me.castShadow = true; me.receiveShadow = true;
+    if (part) me.userData.part = part;
     (parent || T.scene).add(me); return me;
   }
 
@@ -408,32 +455,36 @@
     }
   }
   function noiseTex(base, seed, kind) {
-    var c = document.createElement('canvas'); c.width = c.height = 128;
-    var x = c.getContext('2d'); x.fillStyle = base; x.fillRect(0, 0, 128, 128);
+    // 画质档：程序化贴图 128 → 256，噪点密度按面积同步放大，纹理不再糊成马赛克
+    var S = TEX_SIZE;
+    var c = document.createElement('canvas'); c.width = c.height = S;
+    var x = c.getContext('2d'); x.fillStyle = base; x.fillRect(0, 0, S, S);
     var r = (function (s) { return function () { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; })(seed || 7);
-    for (var i = 0; i < 2200; i++) {
+    var dens = Math.round(2200 * S * S / (128 * 128));
+    for (var i = 0; i < dens; i++) {
       var a = r() * 0.14;
       x.fillStyle = r() > 0.5 ? 'rgba(255,255,255,' + a.toFixed(3) + ')' : 'rgba(0,0,0,' + a.toFixed(3) + ')';
-      x.fillRect(r() * 128, r() * 128, 1 + r() * 2, 1 + r() * 2);
+      x.fillRect(r() * S, r() * S, 1 + r() * 2, 1 + r() * 2);
     }
     if (kind === 'concrete') {
-      for (var j = 0; j < 9; j++) {
+      for (var j = 0; j * 15 < S; j++) {
         x.strokeStyle = 'rgba(0,0,0,' + (0.05 + r() * 0.09).toFixed(3) + ')'; x.lineWidth = 1;
-        x.beginPath(); x.moveTo(0, j * 15); x.lineTo(128, j * 15 + (r() - 0.5) * 6); x.stroke();
+        x.beginPath(); x.moveTo(0, j * 15); x.lineTo(S, j * 15 + (r() - 0.5) * 6); x.stroke();
       }
-      for (var k = 0; k < 5; k++) {
+      for (var k = 0; k * 30 < S; k++) {
         x.strokeStyle = 'rgba(0,0,0,0.07)'; x.lineWidth = 1;
-        x.beginPath(); x.moveTo(k * 30, 0); x.lineTo(k * 30, 128); x.stroke();
+        x.beginPath(); x.moveTo(k * 30, 0); x.lineTo(k * 30, S); x.stroke();
       }
     } else if (kind === 'container') {
-      for (var q = 0; q < 18; q++) {
+      for (var q = 0; q * 7 < S; q++) {
         x.fillStyle = 'rgba(0,0,0,' + (0.06 + r() * 0.12).toFixed(3) + ')';
-        x.fillRect(q * 7, 0, 2, 128);
+        x.fillRect(q * 7, 0, 2, S);
       }
-      for (var w = 0; w < 4; w++) { x.fillStyle = 'rgba(255,255,255,0.05)'; x.fillRect(0, w * 34, 128, 1); }
+      for (var w = 0; w * 34 + 2 < S; w++) { x.fillStyle = 'rgba(255,255,255,0.05)'; x.fillRect(0, w * 34 + 2, S, 1); }
     }
     var t = new THREE.CanvasTexture(c);
     t.wrapS = t.wrapT = THREE.RepeatWrapping; t.needsUpdate = true;
+    t.anisotropy = T.quality ? T.quality.anisotropy : 1;   // 斜视角地面/集装箱更清晰
     return t;
   }
 
@@ -445,9 +496,16 @@
     if (!canvas) return;
     T.canvas = canvas;
 
-    T.renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false });
-    T.renderer.setPixelRatio(Math.min(2, global.devicePixelRatio || 1));
+    T.renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+    var pr = Math.min(3, Math.max(2, (global.devicePixelRatio || 1) * RENDER_SCALE));
+    T.renderer.setPixelRatio(pr);
     T.renderer.setSize(VW, VH, false);
+    T.quality = {
+      pixelRatio: pr, hudScale: (g('HUD_SCALE') || 2),
+      buffer: [Math.round(VW * pr), Math.round(VH * pr)],
+      hudBuffer: [VW * (g('HUD_SCALE') || 2), VH * (g('HUD_SCALE') || 2)],
+      shadow: SHADOW_SIZE, tex: TEX_SIZE, anisotropy: Math.min(8, T.renderer.capabilities.getMaxAnisotropy())
+    };
     T.renderer.shadowMap.enabled = true;
     T.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     if ('outputEncoding' in T.renderer) T.renderer.outputEncoding = THREE.sRGBEncoding;
@@ -461,7 +519,7 @@
     T.scene.add(new THREE.HemisphereLight(0xdfeef8, 0x4a4a38, 1.0));
     var key = new THREE.DirectionalLight(0xfff0d4, 1.25);
     key.position.set(-40, 90, 60); key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(SHADOW_SIZE, SHADOW_SIZE);
     key.shadow.camera.left = -80; key.shadow.camera.right = 80;
     key.shadow.camera.top = 80; key.shadow.camera.bottom = -80;
     key.shadow.camera.near = 1; key.shadow.camera.far = 320;
@@ -570,46 +628,80 @@
     syncObstacles();
   }
 
-  /* ---------- 写实士兵（敌人） ---------- */
+  /* ---------- 圆润写实士兵（玩家 / 敌人共用） ----------
+   * 旧版是清一色 BoxGeometry 拼的方块人，越肩镜头下硬边色块糊在一起，看不出脸和身形。
+   * 现在用圆角盒 + 椭球分层塑造：圆肩窄腰、护膝护肘、战术背心与弹匣袋、
+   * 头盔盔檐、护目镜与下半脸面罩，轮廓与五官一眼可辨。
+   * 兼容性：legL/legR/armL/armR/gunPivot 分组与坐标不变，行走 / 换弹动画照常；
+   * 每个可见网格显式标 userData.part，三段部位伤害不依赖命中盒兜底；
+   * 不可见命中盒保持原尺寸，射线判定与既有回归用例不变。 */
   function makeSoldier(col, isPlayer) {
     var grp = new THREE.Group();
     var cloth = mat(col || '#6f7a4a', 0.92);
+    var clothShade = mat(new THREE.Color(col || '#6f7a4a').multiplyScalar(0.74), 0.94);
     var vest = mat('#3c4530', 0.9);
+    var vestHi = mat('#5b6647', 0.86);
     var helm = mat('#414a38', 0.8, 0.12);
+    var helmHi = mat('#5c684c', 0.78, 0.12);
     var skin = mat('#c9a882', 0.92);
     var dark = mat('#1e241c', 0.95);
+    var glass = mat('#1e2a2c', 0.3, 0.35);
     var metal = mat('#23272b', 0.5, 0.7);
     var boot = mat('#181a17', 0.96);
 
+    // 双腿：圆角裤腿 + 护膝 + 靴口，走动时不再是一根方形柱子
     var legL = new THREE.Group(), legR = new THREE.Group();
     legL.position.set(-0.16, 0.62, 0); legR.position.set(0.16, 0.62, 0); grp.add(legL, legR);
     legL.userData.part = 'limb'; legR.userData.part = 'limb';   // 腿 = 四肢（最低伤害）
-    box(0.22, 0.62, 0.26, cloth, 0, -0.31, 0, legL);
-    box(0.22, 0.62, 0.26, cloth, 0, -0.31, 0, legR);
-    box(0.26, 0.14, 0.36, boot, 0, -0.66, 0.05, legL);
-    box(0.26, 0.14, 0.36, boot, 0, -0.66, 0.05, legR);
+    var legs = [legL, legR];
+    for (var li = 0; li < 2; li++) {
+      var L = legs[li];
+      softBox(0.22, 0.62, 0.26, cloth, 0, -0.31, 0, L, 0.10, 'limb');
+      ellipsoid(0.125, 0.10, 0.135, vestHi, 0, -0.33, 0.075, L, 14, 'limb');
+      softBox(0.24, 0.06, 0.30, dark, 0, -0.56, 0.03, L, 0.025, 'limb');
+      softBox(0.26, 0.14, 0.36, boot, 0, -0.66, 0.05, L, 0.05, 'limb');
+    }
 
-    box(0.62, 0.7, 0.42, cloth, 0, 0.95, 0, grp);
-    box(0.66, 0.54, 0.5, vest, 0, 0.97, 0.04, grp);
-    for (var v = -1; v <= 1; v++) box(0.16, 0.2, 0.1, dark, v * 0.2, 0.87, 0.3, grp);
-    box(0.48, 0.58, 0.26, dark, 0, 1.0, -0.32, grp); // 背包
-    box(0.1, 0.56, 0.08, dark, -0.24, 1.0, 0.28, grp);
-    box(0.1, 0.56, 0.08, dark, 0.24, 1.0, 0.28, grp);
+    // 躯干：制服底 + 腰带 + 战术背心 + 弹匣袋 + 背包肩带，分层配色避免糊成一坨
+    softBox(0.62, 0.70, 0.42, cloth, 0, 0.95, 0, grp, 0.16, 'body');
+    softBox(0.60, 0.13, 0.44, dark, 0, 0.68, 0, grp, 0.05, 'body');
+    softBox(0.66, 0.54, 0.50, vest, 0, 0.97, 0.04, grp, 0.13, 'body');
+    softBox(0.44, 0.08, 0.44, clothShade, 0, 1.28, 0.02, grp, 0.04, 'body');
+    for (var v = -1; v <= 1; v++) {
+      softBox(0.16, 0.20, 0.10, vestHi, v * 0.2, 0.87, 0.30, grp, 0.04, 'body');
+      softBox(0.12, 0.03, 0.02, dark, v * 0.2, 0.96, 0.355, grp, 0.012, 'body');
+    }
+    softBox(0.48, 0.58, 0.26, dark, 0, 1.0, -0.32, grp, 0.10, 'body');   // 背包
+    softBox(0.44, 0.10, 0.28, vest, 0, 1.26, -0.32, grp, 0.04, 'body');
+    softBox(0.10, 0.56, 0.08, dark, -0.24, 1.0, 0.28, grp, 0.04, 'body');
+    softBox(0.10, 0.56, 0.08, dark, 0.24, 1.0, 0.28, grp, 0.04, 'body');
+    ellipsoid(0.20, 0.075, 0.19, vest, 0, 1.36, 0, grp, 14, 'body');    // 领口
 
+    // 手臂：圆肩 + 圆角袖 + 护肘 + 手套
     var armL = new THREE.Group(), armR = new THREE.Group();
     armL.position.set(-0.35, 1.24, 0.04); armR.position.set(0.35, 1.24, 0.04); grp.add(armL, armR);
     armL.userData.part = 'limb'; armR.userData.part = 'limb';   // 手臂 = 四肢
-    box(0.18, 0.4, 0.2, cloth, 0, -0.2, 0, armL);
-    box(0.18, 0.4, 0.2, cloth, 0, -0.2, 0, armR);
-    box(0.2, 0.14, 0.22, dark, 0, -0.42, 0.06, armL);
-    box(0.2, 0.14, 0.22, dark, 0, -0.42, 0.06, armR);
+    var arms = [armL, armR];
+    for (var ai = 0; ai < 2; ai++) {
+      var A = arms[ai];
+      ellipsoid(0.16, 0.15, 0.16, cloth, 0, 0, 0, A, 14, 'limb');
+      softBox(0.18, 0.40, 0.20, cloth, 0, -0.20, 0, A, 0.08, 'limb');
+      ellipsoid(0.11, 0.09, 0.11, vestHi, 0, -0.34, 0.02, A, 12, 'limb');
+      softBox(0.20, 0.14, 0.22, dark, 0, -0.42, 0.06, A, 0.06, 'limb');
+    }
 
-    var headBox = box(0.42, 0.42, 0.4, skin, 0, 1.62, 0.02, grp);
-    headBox.userData.part = 'head';
-    var helmet = new THREE.Mesh(new THREE.SphereGeometry(0.27, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6), helm);
-    helmet.position.set(0, 1.78, 0.02); helmet.castShadow = true; helmet.userData.part = 'head'; grp.add(helmet);
-    box(0.44, 0.06, 0.42, dark, 0, 1.68, 0.06, grp).userData.part = 'head';
-    box(0.42, 0.12, 0.06, mat('#1e2a2c', 0.3, 0.35), 0, 1.62, 0.24, grp).userData.part = 'head';
+    // 头部：椭球头型 + 面罩 + 护目镜（框 / 镜片）+ 耳罩 + 圆盔与盔檐，脸不再是一块方色
+    cyl(0.10, 0.11, 0.16, skin, 0, 1.43, 0.02, grp).userData.part = 'body';   // 脖子
+    ellipsoid(0.205, 0.235, 0.195, skin, 0, 1.62, 0.02, grp, 20, 'head');
+    softBox(0.34, 0.13, 0.29, dark, 0, 1.505, 0.05, grp, 0.06, 'head');     // 下半脸面罩
+    softBox(0.40, 0.12, 0.10, dark, 0, 1.66, 0.20, grp, 0.05, 'head');      // 护目镜框
+    softBox(0.34, 0.075, 0.03, glass, 0, 1.66, 0.255, grp, 0.03, 'head');   // 镜片
+    ellipsoid(0.055, 0.10, 0.09, helm, -0.205, 1.62, 0, grp, 12, 'head');
+    ellipsoid(0.055, 0.10, 0.09, helm, 0.205, 1.62, 0, grp, 12, 'head');
+    var helmet = new THREE.Mesh(new THREE.SphereGeometry(0.28, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.62), helm);
+    helmet.position.set(0, 1.76, 0.02); helmet.castShadow = true; helmet.userData.part = 'head'; grp.add(helmet);
+    softBox(0.50, 0.05, 0.42, helmHi, 0, 1.72, 0.06, grp, 0.024, 'head');   // 盔檐
+    softBox(0.075, 0.05, 0.40, helmHi, 0, 1.99, 0.02, grp, 0.024, 'head');  // 盔顶脊
 
     var gunPivot = new THREE.Group(); gunPivot.position.set(0, 1.26, 0.38); grp.add(gunPivot);
     gunPivot.userData.part = 'limb';
@@ -620,9 +712,9 @@
       worldGun = makeWorldGun();
       gunPivot.add(worldGun);
     } else {
-      box(0.82, 0.16, 0.15, metal, 0.35, 0, 0, gunPivot);
-      box(0.28, 0.06, 0.07, metal, 0.82, 0.02, 0, gunPivot);
-      box(0.14, 0.22, 0.11, dark, 0.3, -0.16, 0, gunPivot);
+      softBox(0.82, 0.16, 0.15, metal, 0.35, 0, 0, gunPivot, 0.055, 'limb');
+      cyl(0.035, 0.035, 0.28, metal, 0.82, 0.02, 0, gunPivot, 'x').userData.part = 'limb';
+      softBox(0.14, 0.22, 0.11, dark, 0.3, -0.16, 0, gunPivot, 0.05, 'limb');
     }
 
     // 三段部位命中盒：躯干（中等）/ 头（最高）/ 四肢（最低）
@@ -1179,22 +1271,42 @@
     T.enemies.length = 0;
   }
 
-  /* ---------- 击杀掉落：补给包（靠近自动拾取，+50 发备弹 / +200 生命） ---------- */
+  /* ---------- 击杀掉落：不消失的补给点 / 物资箱 ----------
+   * 1) 站在上面（1.8m）自动拾取：50% 回 100 血 / 50% +50 备弹，冷却 2.6s；
+   * 2) 站在上面按空格跳跃＝开箱：随机产出枪 / 护甲 / 子弹 / 血包 / 弹夹 / 急救，冷却 3s；
+   * 补给点拾取或开箱后都不会消失，继续在地上旋转，只在超过 MAX_CRATES 个时回收最旧的。 */
+  var MAX_CRATES = 24, CRATE_TAKE_CD = 2600, CRATE_OPEN_CD = 3000;
+  var CRATE_LOOT = [
+    { k: 'gun',    w: 12 }, { k: 'armor',  w: 14 }, { k: 'ammo', w: 24 },
+    { k: 'medkit', w: 18 }, { k: 'mag',    w: 18 }, { k: 'hp',   w: 14 }
+  ];
+  function crateRoll() { var r = T.crateRoll >= 0 ? T.crateRoll : rnd(); return r < 0.5 ? 'hp' : 'ammo'; }
+
   function spawnAmmoPickup(x, z) {
+    if (T.pickups.length >= MAX_CRATES) {
+      var old = T.pickups.shift(); T.scene.remove(old.mesh);   // 只按数量上限回收最旧的，绝不因拾取消失
+    }
     var grp = new THREE.Group();
-    box(0.42, 0.26, 0.30, mat('#8a6a2c', 0.62, 0.35), 0, 0.16, 0, grp);
-    box(0.46, 0.06, 0.33, mat('#c9a44a', 0.45, 0.55), 0, 0.32, 0, grp);
+    softBox(0.44, 0.28, 0.32, mat('#8a6a2c', 0.62, 0.35), 0, 0.16, 0, grp, 0.06);
+    softBox(0.48, 0.07, 0.35, mat('#c9a44a', 0.45, 0.55), 0, 0.32, 0, grp, 0.03);
     for (var bi = -1; bi <= 1; bi++) cyl(0.045, 0.045, 0.18, mat('#e8c45e', 0.35, 0.7), bi * 0.11, 0.44, 0, grp);
-    // 箱盖上的白色医疗十字：一眼看出这个包同时回血
+    // 箱盖白色医疗十字：一眼看出这个补给点同时能回血
     var white = mat('#f0f4ee', 0.5, 0.25);
     box(0.26, 0.02, 0.06, white, 0, 0.36, -0.09, grp);
     box(0.06, 0.02, 0.26, white, 0, 0.36, -0.09, grp);
-    var ring = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.025, 6, 20),
-      new THREE.MeshBasicMaterial({ color: 0xffd479, transparent: true, opacity: 0.65, depthWrite: false }));
+    var ring = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.028, 8, 28),
+      new THREE.MeshBasicMaterial({ color: 0xffd479, transparent: true, opacity: 0.72, depthWrite: false }));
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.04; grp.add(ring);
+    var halo = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.72, 28),
+      new THREE.MeshBasicMaterial({ color: 0xffcf70, transparent: true, opacity: 0.20, depthWrite: false, side: THREE.DoubleSide }));
+    halo.rotation.x = -Math.PI / 2; halo.position.y = 0.015; grp.add(halo);
+    var beam = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.30, 2.1, 12, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xffd479, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide }));
+    beam.position.y = 1.05; grp.add(beam);
     grp.position.set(x, 0, z);
     T.scene.add(grp);
-    T.pickups.push({ mesh: grp, x: x, z: z, ammo: 50, hp: 200, life: 45000, phase: rnd() * 6.28 });
+    T.pickups.push({ mesh: grp, x: x, z: z, phase: rnd() * 6.28,
+                     takeT: 0, openT: 0, takes: 0, opens: 0, roll: crateRoll() });
   }
 
   // 补给回血：优先写回主状态 player.hp，同时同步 TPS 内部血量，返回实际回复量
@@ -1211,27 +1323,142 @@
   function clearPickups() {
     for (var i = 0; i < T.pickups.length; i++) T.scene.remove(T.pickups[i].mesh);
     T.pickups.length = 0;
+    T.crateNear = null;
+  }
+
+  function bagRoomLeft() { return T.medkits + T.mags < T.bagCap; }
+  function syncGear() {
+    T.mission.armor = T.armor; T.mission.bag = T.bagLv;
+    if (g('setTpsGear')) g('setTpsGear')(T.armor, T.bagLv);   // 同步回大厅配装页与本地存档
+  }
+
+  // 靠近补给点：50% 回 100 血 / 50% +50 备弹，之后包继续旋转
+  function grabCrate(p) {
+    p.takeT = CRATE_TAKE_CD; p.takes++;
+    var was = p.roll, msg;
+    if (was === 'hp') {
+      var healed = healFromPickup(100);
+      msg = '补给点 · 生命 +' + healed;
+    } else {
+      T.reserve += 50;                 // addReserve() 是换弹扣减，这里必须直接增加
+      msg = '补给点 · 备弹 +50';
+    }
+    T.weaponTip = msg; T.weaponTipT = 1500;
+    if (g('SFX') && g('SFX').pick) g('SFX').pick();
+    p.roll = crateRoll();             // 下一次领取重新 50/50
+    return { roll: was, msg: msg, crates: T.pickups.length, takes: p.takes };
+  }
+
+  // 开箱奖励：背包等级越高，枪 / 护甲这类稀有产出权重越大
+  function grantLoot(k) {
+    var W = g('WEAPONS') || {}, AD = g('ARMOR_DEFS') || {};
+    if (k === 'gun') {
+      var keys = [];
+      for (var q in W) if (W[q] && W[q].kind !== 'melee' && T.loadout.indexOf(q) < 0) keys.push(q);
+      if (!keys.length) { T.reserve += 50; return '备弹 +50（枪已齐全）'; }
+      var wk = keys[Math.floor(rnd() * keys.length)];
+      T.magCache[T.weapon] = { ammo: T.ammo, reserve: T.reserve };
+      T.loadout[T.slot] = wk; T.weapon = wk;      // 替换当前槽，配装仍严格最多 2 把
+      var c = T.magCache[wk];
+      if (c) { T.ammo = c.ammo; T.reserve = c.reserve; }
+      else T.ammo = weaponDef().mag;
+      T.reloadT = 0; T.reloadTotal = 0; T.fireT = 0; T.ads = false; T.canted = false;
+      updateGunModel();
+      return (W[wk] ? W[wk].name : wk) + ' 已换装';
+    }
+    if (k === 'armor') {
+      if (T.armor < 3) { T.armor++; T.armorHp += (AD[T.armor] ? AD[T.armor].blocks : 5); }
+      else T.armorHp = Math.min(40, T.armorHp + 10);
+      syncGear();
+      return (AD[T.armor] ? AD[T.armor].name : '护甲') + ' · 剩 ' + T.armorHp + ' 发';
+    }
+    if (k === 'ammo') { var n = 50 + T.bagLv * 5; T.reserve += n; return '备弹 +' + n; }
+    if (k === 'medkit') {
+      if (!bagRoomLeft()) { var h = healFromPickup(100); return '背包已满 · 生命 +' + h; }
+      T.medkits++; return '血包 +1（F 使用 · 共 ' + T.medkits + '）';
+    }
+    if (k === 'mag') {
+      if (!bagRoomLeft()) { T.reserve += 30; return '背包已满 · 备弹 +30'; }
+      T.mags++; return '快速弹夹 +1（G 使用 · 共 ' + T.mags + '）';
+    }
+    return '急救 · 生命 +' + healFromPickup(100);
+  }
+
+  function openCrate(p) {
+    if (!p || p.openT > 0 || T.dead || T.paused) return null;
+    p.openT = CRATE_OPEN_CD; p.opens++;
+    var pool = [], total = 0;
+    for (var i = 0; i < CRATE_LOOT.length; i++) {
+      var w = CRATE_LOOT[i].w + ((CRATE_LOOT[i].k === 'gun' || CRATE_LOOT[i].k === 'armor') ? T.bagLv * 3 : 0);
+      pool.push({ k: CRATE_LOOT[i].k, w: w }); total += w;
+    }
+    var r = rnd() * total, pick = pool[pool.length - 1];
+    for (i = 0; i < pool.length; i++) { r -= pool[i].w; if (r <= 0) { pick = pool[i]; break; } }
+    var msg = grantLoot(pick.k);
+    T.crateMsg = '物资箱开启 · ' + msg; T.crateMsgT = 2400;
+    T.weaponTipT = 0;      // 开箱结果只由上方绿色横幅显示，避免与黄色拾取提示重复
+    if (g('SFX') && g('SFX').armor) g('SFX').armor();
+    return { key: pick.k, msg: msg, opens: p.opens, cd: p.openT, crates: T.pickups.length };
+  }
+
+  // 消耗品：F 用血包（回 100）、G 用快速弹夹（直接补满弹匣，无换弹动画）
+  function useMedkit() {
+    if (T.medkits <= 0 || T.dead || T.paused) return false;
+    var h = healFromPickup(100);
+    if (h <= 0) { T.weaponTip = '生命已满'; T.weaponTipT = 900; return false; }
+    T.medkits--;
+    T.weaponTip = '血包 · 生命 +' + h + '（剩 ' + T.medkits + '）'; T.weaponTipT = 1400;
+    if (g('SFX') && g('SFX').pick) g('SFX').pick();
+    return true;
+  }
+  function useMag() {
+    if (T.mags <= 0 || T.dead || T.paused) return false;
+    var w = weaponDef();
+    if (T.ammo >= w.mag) { T.weaponTip = '弹匣已满'; T.weaponTipT = 900; return false; }
+    T.mags--; T.ammo = w.mag; T.reloadT = 0; T.reloadTotal = 0;
+    T.weaponTip = '快速弹夹 · 弹匣补满（剩 ' + T.mags + '）'; T.weaponTipT = 1400;
+    if (g('SFX') && g('SFX').pick) g('SFX').pick();
+    return true;
   }
 
   function updatePickups(dt) {
+    T.crateNear = null;
     for (var i = T.pickups.length - 1; i >= 0; i--) {
       var p = T.pickups[i];
-      p.life -= dt;
+      if (p.takeT > 0) p.takeT -= dt;
+      if (p.openT > 0) p.openT -= dt;
       p.phase += dt / 1000;
-      p.mesh.rotation.y = p.phase * 1.1;
+      p.mesh.rotation.y = p.phase * 1.1;                 // 捡完 / 开完仍一直在地上转
       p.mesh.position.y = 0.05 + Math.sin(p.phase * 2.2) * 0.06;
       var dx = p.x - T.player.x, dz = p.z - T.player.z;
-      if (dx * dx + dz * dz < 3.24) {          // 1.8m 内自动拾取
-        T.reserve += (p.ammo || 50);            // addReserve() 是换弹扣减，这里必须直接增加
-        var healed = healFromPickup(p.hp || 200);
-        T.weaponTip = '补给包  +' + (p.ammo || 50) + ' 发 · 生命 +' + healed;
-        T.weaponTipT = 1600;
-        if (g('SFX') && g('SFX').pick) g('SFX').pick();
-        T.scene.remove(p.mesh); T.pickups.splice(i, 1);
-        continue;
-      }
-      if (p.life <= 0) { T.scene.remove(p.mesh); T.pickups.splice(i, 1); }
+      var near = dx * dx + dz * dz < 3.24;               // 1.8m 内
+      if (near && !T.crateNear) T.crateNear = p;
+      if (near && p.takeT <= 0) grabCrate(p);
     }
+    if (T.crateMsgT > 0) T.crateMsgT -= dt;
+  }
+
+  // 3D 内改装备（暂停菜单「装备配置」）：护甲重算抵挡次数，背包重算容量并裁掉超容量物资
+  function setGear(armor, bag) {
+    if (armor != null) {
+      T.armor = clamp(armor | 0, 0, 3);
+      var AD = g('ARMOR_DEFS') || {}, d = AD[T.armor];
+      T.armorHp = d ? d.blocks : 0;
+    }
+    if (bag != null) {
+      T.bagLv = clamp(bag | 0, 0, 6); T.bagCap = 2 + T.bagLv * 2;
+      var over = T.medkits + T.mags - T.bagCap;
+      if (over > 0) T.mags = Math.max(0, T.mags - over);
+      if (T.medkits + T.mags > T.bagCap) T.medkits = Math.max(0, T.bagCap - T.mags);
+    }
+    syncGear();
+    T.weaponTip = '装备已更新 · ' + gearLabel(); T.weaponTipT = 1600;
+    return { armor: T.armor, armorHp: T.armorHp, bag: T.bagLv, bagCap: T.bagCap };
+  }
+  function gearLabel() {
+    var AD = g('ARMOR_DEFS') || {};
+    return (AD[T.armor] ? AD[T.armor].name : '无护甲') + ' ' + T.armorHp + ' 发 · ' +
+           T.bagLv + ' 级背包 ' + (T.medkits + T.mags) + '/' + T.bagCap;
   }
 
   /* ---------- 开始 / 停止 ---------- */
@@ -1240,7 +1467,14 @@
     // 出击任务：选关 / 商城难度 / 跑酷 / 1V1 入口统一传入；重开局沿用上局任务
     var m = mission || T.mission || {};
     var lv = clamp(m.level | 0, 0, 9), df = clamp(m.diff | 0, 0, 2);
-    T.mission = { level: lv, diff: df, fun: !!m.fun, duel: !!m.duel, label: m.label || '' };
+    var arm = clamp(m.armor | 0, 0, 3), bag = clamp(m.bag | 0, 0, 6);
+    T.mission = { level: lv, diff: df, fun: !!m.fun, duel: !!m.duel,
+                  armor: arm, bag: bag, label: m.label || '' };
+    // 出击装备随任务参数一起进 3D：护甲按 ARMOR_DEFS 的抵挡次数，背包决定血包 / 弹夹容量
+    var AD = g('ARMOR_DEFS') || {}, def = AD[arm];
+    T.armor = arm; T.armorHp = def ? def.blocks : 0;
+    T.bagLv = bag; T.bagCap = 2 + bag * 2;
+    T.medkits = 0; T.mags = 0; T.crateMsg = ''; T.crateMsgT = 0; T.crateNear = null;
     // 关卡与难度只影响敌方强度 + 复活桩布置环带；开局 13 敌 / 每桩 3 秒 / 上限 18 保持不变
     T.enemyHp = 100 + lv * 6 + df * 15;
     T.enemyDmg = 18 + lv * 1.2 + df * 3;
@@ -1322,6 +1556,11 @@
       // Q 左探头 / E 右探头：按一下偏过去并保持，再按同一键回正，按另一键换边
       if (e.code === 'KeyQ' && !e.repeat) T.leanTarget = T.leanTarget === -1 ? 0 : -1;
       if (e.code === 'KeyE' && !e.repeat) T.leanTarget = T.leanTarget === 1 ? 0 : 1;
+      // 消耗品：F 血包（回 100 血）/ G 快速弹夹（直接补满弹匣）
+      if (e.code === 'KeyF' && !e.repeat) useMedkit();
+      if (e.code === 'KeyG' && !e.repeat) useMag();
+      // 站在补给点上按空格跳跃＝开启物资箱（箱不消失，只进 3s 冷却），跳跃照常发生
+      if (e.code === 'Space' && !e.repeat && T.crateNear) openCrate(T.crateNear);
       // 空格跳跃：落地后可再次起跳
       if (e.code === 'Space' && T.player.onGround) {
         T.player.vy = 6.4; T.player.onGround = false;
@@ -1806,7 +2045,7 @@
       e.hitT = 320; e.flashKill = true;
       T.hitMark = 320; T.hitKill = 520; T.hitDmgKill = true;
       spawnBlood(point, 2.6, true);                          // 击杀：整组反馈转红
-      spawnAmmoPickup(e.mesh.position.x, e.mesh.position.z);   // 每名敌人必掉一个补给包（+50 发 / +200 生命）
+      spawnAmmoPickup(e.mesh.position.x, e.mesh.position.z);   // 每名敌人必掉一个永久旋转补给点（站上去可拾取 + 跳跃开箱）
       if (g('SFX') && g('SFX').die) g('SFX').die();
       var p = g('player'); if (p) p.coins += 2;
     }
@@ -2168,8 +2407,8 @@
     T.keyLight.target.updateMatrixWorld();
     updateLaser();                    // 镭射光束终点跟随真实命中点
 
-    updateEnemies(dt);
-    updatePickups(dt);      // 击杀掉落的弹药包：浮动、靠近拾取、超时回收
+    if (!T.testFreeze) updateEnemies(dt);
+    updatePickups(dt);      // 补给点：持续旋转、站上去拾取（不消失）、空格开箱
 
     // 曳光弹衰减
     for (var i = T.tracers.length - 1; i >= 0; i--) {
@@ -2193,7 +2432,7 @@
     if (T.mats.sea && T.mats.sea.map) T.mats.sea.map.offset.x += dt * 0.00002;
 
     // 复活桩接管全部增援：每座桩每 3 秒在四周复活 1 名敌人，旧的「玩家附近随机补充」已停用
-    updateSpires(dt);
+    if (!T.testFreeze) updateSpires(dt);
   }
 
   function updateEnemies(dt) {
@@ -2263,6 +2502,12 @@
     if (T.dead) return;
     var p = g('player');
     if (!p) return;
+    // 护甲：每中一发消耗 1 点抵挡次数，伤害降到 35%；耗尽后恢复裸伤
+    if (T.armorHp > 0) {
+      T.armorHp--;
+      d = Math.max(1, Math.round(d * 0.35));
+      T.weaponTip = '护甲抵挡 · 剩余 ' + T.armorHp + ' 发'; T.weaponTipT = 850;
+    }
     p.hp = Math.max(0, p.hp - d);
     T.player.hp = p.hp;
     T.hurtFlash = 280;
@@ -2491,6 +2736,11 @@
     rr(20, VH - 54, 220, 10, '#1a1410');
     rr(20, VH - 54, 220 * clamp(hp / 1000, 0, 1), 10, hp > 400 ? '#7fbf5a' : '#d0523c');
     txt('生命 ' + Math.max(0, Math.round(hp)), 20, VH - 62, '#e8e0c0', 13);
+    // 出击装备（护甲 / 背包）与消耗品：随 mission 从大厅配装页带进 3D
+    var gl2 = gearLabel() + '　血包 ' + T.medkits + '（F）· 弹夹 ' + T.mags + '（G）· 补给点空格开箱';
+    ctx.font = '12px "Microsoft YaHei",sans-serif';
+    rr(16, VH - 92, ctx.measureText(gl2).width + 12, 20, 'rgba(8,16,12,0.68)');
+    txt(gl2, 20, VH - 78, '#bfe0a8', 12);
 
     // 弹药（右下）
     var w = weaponDef();
@@ -2545,6 +2795,17 @@
         VW - 20, 52, '#e0c890', 12, 'right');
     if (T.viewTipT > 0) txt(T.viewTip, VW / 2, 60, '#e8e0c0', 20, 'center');
     if (T.weaponTipT > 0) txt(T.weaponTip, VW / 2, 88, '#f0c060', 16, 'center');
+    // 开箱结果（绿色，区别于拾取提示的黄色）
+    if (T.crateMsgT > 0) txt(T.crateMsg, VW / 2, 116, '#9fe8a0', 16, 'center');
+    // 站在补给点上：给出开箱指引与冷却，箱子始终留在地上继续旋转
+    if (T.crateNear && !T.paused) {
+      var cn = T.crateNear;
+      rr(VW / 2 - 310, VH / 2 + 128, 620, 34, 'rgba(8,20,14,0.74)');
+      txt(cn.openT > 0
+            ? '物资箱冷却 ' + (cn.openT / 1000).toFixed(1) + 's · 站在上面等一下再跳（箱子不会消失）'
+            : '站在补给点上 · 空格跳跃开启物资箱（枪 / 护甲 / 子弹 / 血包 / 弹夹）',
+          VW / 2, VH / 2 + 150, '#ffd890', 14, 'center');
+    }
     if (Math.abs(T.lean) > 0.06) {
       txt(T.lean < 0 ? '◀ 左侧探头' : '右侧探头 ▶', VW / 2, VH - 40, '#9fd8b0', 15, 'center');
     }
@@ -2578,7 +2839,8 @@
   function drawPauseMenu(ctx, txt, rr) {
     rr(0, 0, VW, VH, 'rgba(4,8,6,0.66)');
     rr(VW / 2 - 150, 92, 300, 58, 'rgba(10,20,12,0.92)');
-    txt(T.pauseSub === 'weapon' ? '武 器 选 择' : '战 术 暂 停', VW / 2, 132, '#e8dcb0', 26, 'center');
+    txt(T.pauseSub === 'weapon' ? '武 器 选 择' : (T.pauseSub === 'gear' ? '装 备 配 置' : '战 术 暂 停'),
+        VW / 2, 132, '#e8dcb0', 26, 'center');
 
     var defs;
     if (T.pauseSub === 'weapon') {
@@ -2592,18 +2854,37 @@
         })(wi);
       }
       defs.push(['← 返回', function () { T.pauseSub = ''; }]);
+    } else if (T.pauseSub === 'gear') {
+      // 3D 内装备配置：护甲 4 档 + 武器背包 4 档，点完即时生效并写回大厅配装存档
+      defs = [];
+      var AD = g('ARMOR_DEFS') || {};
+      var ao = [0, 1, 2, 3], bo = [0, 2, 4, 6];
+      for (var ai = 0; ai < ao.length; ai++) {
+        (function (v) {
+          defs.push([(v ? (AD[v] ? AD[v].name : '护甲') : '无护甲') + (v ? ' · 挡 ' + (AD[v] ? AD[v].blocks : 5) + ' 发' : '') +
+                     (T.armor === v ? '  ✔' : ''), function () { setGear(v, null); }]);
+        })(ao[ai]);
+      }
+      for (var bi2 = 0; bi2 < bo.length; bi2++) {
+        (function (v) {
+          defs.push([v + ' 级武器背包 · ' + (2 + v * 2) + ' 格' + (T.bagLv === v ? '  ✔' : ''),
+                     function () { setGear(null, v); }]);
+        })(bo[bi2]);
+      }
+      defs.push(['← 返回', function () { T.pauseSub = ''; }]);
     } else {
       defs = [
         ['继续游戏', function () { resume(); }],
         ['选择武器（当前：' + ((g('WEAPONS') && g('WEAPONS')[T.weapon]) ? g('WEAPONS')[T.weapon].name : T.weapon) + '）', function () { T.pauseSub = 'weapon'; }],
+        ['装备配置（' + gearLabel() + '）', function () { T.pauseSub = 'gear'; }],
         ['切换视角（' + (T.firstPerson ? '第一人称' : '越肩') + '）', function () { toggleView(); }],
         ['重新开始', function () { start(T.weapon, T.loadout, T.mission); }],
         ['退出到大厅', function () { stop(); if (g('exitTPS')) g('exitTPS')(); }]
       ];
     }
     T.pauseBtns = [];
-    // 选枪页项目多，用两列紧凑布局；其余菜单保持单列
-    var twoCol = T.pauseSub === 'weapon' && defs.length > 6;
+    // 选枪 / 装备页项目多，用两列紧凑布局；其余菜单保持单列
+    var twoCol = (T.pauseSub === 'weapon' || T.pauseSub === 'gear') && defs.length > 6;
     var bw = twoCol ? 250 : 300, bh = twoCol ? 38 : 42, by = 168;
     var stepY = twoCol ? 46 : 50;
     var cols = twoCol ? 2 : 1;
@@ -2667,6 +2948,26 @@
   Object.defineProperty(global.TPS3D, 'active', { get: function () { return T.active; } });
   // 调试接口（供自动化测试）
   global.TPS3D._debug = {
+    // 人物模型自检：圆润构件数、部位标记分布、命中盒与几何体缓存（视觉改造回归用）
+    modelInfo: function () {
+      var m = T.bodyMesh; if (!m) return null;
+      var roundSet = Object.keys(ROUND_GEO).map(function (k) { return ROUND_GEO[k]; });
+      var out = { meshes: 0, parts: { head: 0, body: 0, limb: 0 },
+                  rounded: 0, spheres: 0, cylinders: 0, hitBoxes: 0,
+                  geoCache: roundSet.length, materials: (m.userData.flashMats || []).length };
+      m.traverse(function (o) {
+        if (!o.isMesh) return;
+        out.meshes++;
+        var p = o.userData && o.userData.part;
+        if (p && out.parts[p] != null) out.parts[p]++;
+        var t = o.geometry && o.geometry.type;
+        if (o.material && o.material.colorWrite === false) out.hitBoxes++;
+        else if (roundSet.indexOf(o.geometry) >= 0) out.rounded++;
+        if (t === 'SphereGeometry') out.spheres++;
+        if (t === 'CylinderGeometry') out.cylinders++;
+      });
+      return out;
+    },
     look: function (dx, dy) { T.player.yaw += dx * 0.0026; T.player.pitch -= dy * 0.0022; },
     fire: fire,
     reload: startReload,
@@ -2738,8 +3039,26 @@
     setPlayerPos: function (x, z) { T.player.x = x; T.player.z = z; },
     pickupInfo: function () {
       return T.pickups.map(function (p) {
-        return { x: +p.x.toFixed(2), z: +p.z.toFixed(2), life: Math.round(p.life) };
+        return { x: +p.x.toFixed(2), z: +p.z.toFixed(2), life: 0,
+                 roll: p.roll, takes: p.takes, opens: p.opens,
+                 takeT: Math.round(p.takeT), openT: Math.round(p.openT),
+                 rot: +p.mesh.rotation.y.toFixed(3) };
       });
+    },
+    // 物资点 / 装备 / 画质：CDP 回归用的确定性接口
+    setCrateRoll: function (v) { T.crateRoll = v == null ? -1 : +v; return T.crateRoll; },
+    freezeEnemies: function (v) { T.testFreeze = !!v; return T.testFreeze; },
+    crateNear: function () { return !!T.crateNear; },
+    grabCrate: function (i) { var p = T.pickups[i || 0]; return p ? grabCrate(p) : null; },
+    openCrate: function (i) { return openCrate(T.pickups[i || 0]); },
+    grantLoot: function (k) { return grantLoot(k); },
+    setGear: function (a, b) { return setGear(a, b); },
+    useMedkit: useMedkit, useMag: useMag,
+    quality: function () { return T.quality; },
+    gear: function () {
+      return { armor: T.armor, armorHp: T.armorHp, bag: T.bagLv, bagCap: T.bagCap,
+               medkits: T.medkits, mags: T.mags, crateMsg: T.crateMsg,
+               crateMsgT: Math.round(T.crateMsgT), maxCrates: MAX_CRATES };
     },
     aimAtEnemy: function (i) {
       var e = T.enemies[i || 0]; if (!e || e.dead) return false;
@@ -2890,6 +3209,10 @@
         spireSpawned: T.spireSpawned, spireCount: T.spires.length, maxEnemies: T.maxEnemies,
         mission: T.mission, enemyHp: T.enemyHp, enemyDmg: +T.enemyDmg.toFixed(2),
         pickups: T.pickups.length, reserve: reserveCount(),
+        quality: T.quality,
+        gear: { armor: T.armor, armorHp: T.armorHp, bag: T.bagLv, bagCap: T.bagCap,
+                medkits: T.medkits, mags: T.mags },
+        crateNear: !!T.crateNear, crateMsg: T.crateMsg,
         hitMark: Math.round(T.hitMark), hitKill: Math.round(T.hitKill), hitDmg: T.hitDmg,
         hitPart: T.hitPart, hitBars: T.hitBars, hitColor: T.hitKill > 0 ? 'red' : 'white',
         bloods: T.bloods.length, pointerLocked: T.pointerLocked,

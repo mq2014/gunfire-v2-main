@@ -34,7 +34,15 @@ var WORLD_W = COLS * TILE, WORLD_H = ROWS * TILE;
 
 var cv = document.getElementById('cv');
 var ctx = cv.getContext('2d');
-ctx.imageSmoothingEnabled = false;
+/* 画质档：HUD/菜单画布内部按 2× 超采样（1920×1080 真实像素），CSS 显示尺寸不变。
+ * 统一 scale 后下面所有绘制仍用 960×540 逻辑坐标，鼠标命中换算（VW / rect.width）也完全不用改，
+ * 文字、圆角、渐变与贴图缩放都拿到 4 倍像素量，边缘不再有锯齿。 */
+var HUD_SCALE = 2;
+cv.width = VW * HUD_SCALE; cv.height = VH * HUD_SCALE;
+ctx.scale(HUD_SCALE, HUD_SCALE);
+// 武器贴图从 151~232px 缩到卡片尺寸，开启高质量平滑才能去掉像素锯齿、边缘更圆润
+ctx.imageSmoothingEnabled = true;
+if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
 
 /* ===================== 基础调色板 ===================== */
 var BASE = {
@@ -306,6 +314,7 @@ function setTpsMission(o) {
   var df = Math.max(0, Math.min(DIFFS.length - 1, o.diff == null ? DIFFKEY : o.diff | 0));
   tpsMission = {
     level: lv, diff: df, fun: !!o.fun, duel: !!o.duel,
+    armor: tpsGear.armor | 0, bag: tpsGear.bag | 0,
     label: o.label || ('第 ' + (lv + 1) + ' 关 · ' + (LEVELS[lv] ? LEVELS[lv].name : ''))
   };
   return tpsMission;
@@ -343,6 +352,35 @@ function tpsEquipToSlot(wk) {
   if (tpsPick[other] === wk) tpsPick[other] = tpsPick[i];   // 已在另一槽：两把互换，绝不重复
   tpsPick[i] = wk;
   saveTpsPick();
+}
+
+/* ===== 3D 出击装备：护甲 / 武器背包 =====
+ * 与两把枪一起在「出击配装」页选择，随 tpsMission 传进 3D；3D 内暂停菜单「装备配置」也能即时改。
+ * 护甲等级对应 ARMOR_DEFS（抵挡子弹数 5/10/20），背包等级决定血包 / 弹夹 / 额外物资的携带容量。 */
+var TPS_GEAR_KEY = 'gf_tps_gear';
+var TPS_ARMOR_OPTS = [0, 1, 2, 3], TPS_BAG_OPTS = [0, 2, 4, 6];
+var tpsGear = { armor: 1, bag: 2 };
+function tpsBagCap(lv) { return 2 + (lv | 0) * 2; }
+function loadTpsGear() {
+  try {
+    var a = JSON.parse(localStorage.getItem(TPS_GEAR_KEY) || 'null');
+    if (a) {
+      if (TPS_ARMOR_OPTS.indexOf(a.armor | 0) >= 0) tpsGear.armor = a.armor | 0;
+      if (TPS_BAG_OPTS.indexOf(a.bag | 0) >= 0) tpsGear.bag = a.bag | 0;
+    }
+  } catch (e) {}
+}
+function saveTpsGear() { try { localStorage.setItem(TPS_GEAR_KEY, JSON.stringify(tpsGear)); } catch (e) {} }
+function tpsGearName() {
+  var d = ARMOR_DEFS[tpsGear.armor];
+  return (d ? d.name : '无护甲') + ' · ' + tpsGear.bag + ' 级背包（' + tpsBagCap(tpsGear.bag) + ' 格）';
+}
+function setTpsGear(armor, bag) {
+  if (TPS_ARMOR_OPTS.indexOf(armor | 0) >= 0) tpsGear.armor = armor | 0;
+  if (TPS_BAG_OPTS.indexOf(bag | 0) >= 0) tpsGear.bag = bag | 0;
+  saveTpsGear();
+  if (typeof tpsMission === 'object' && tpsMission) { tpsMission.armor = tpsGear.armor; tpsMission.bag = tpsGear.bag; }
+  return tpsGear;
 }
 
 function modClamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
@@ -1227,6 +1265,19 @@ var lastMouseDown = false, mouseJust = false;
 
 /* ===================== 绘制工具 ===================== */
 function rr(x, y, w, h, col) { ctx.fillStyle = col; ctx.fillRect(x | 0, y | 0, w | 0, h | 0); }
+// 圆角卡片 / 圆角色块：用于武器卡片与封面原画，替代硬边像素方块
+function card(x, y, w, h, r, col, line, lw) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  if (col) { ctx.fillStyle = col; ctx.fill(); }
+  if (line) { ctx.lineWidth = lw || 1; ctx.strokeStyle = line; ctx.stroke(); }
+}
 function txt(s, x, y, col, size, align) {
   ctx.fillStyle = col || TH.white;
   ctx.font = (size || 14) + 'px "Microsoft YaHei",sans-serif';
@@ -1311,100 +1362,154 @@ function arenaBg() {
     ctx.fillRect(Math.floor(d[0]), Math.floor(d[1]), d[2] * 6, d[2] * 2);
   }
 }
-// 像素武器原画（暗铁机身 + 荧光青能量槽 + 暗金枪管 + 橄榄枪托，全部色块对齐像素网格）
+// 圆润武器原画（暗铁机身 + 荧光青能量槽 + 暗金枪管 + 橄榄枪托）
+// 由硬边像素块改为圆角路径 + 渐变 + 柔光 + 投影；沿用原网格坐标，两处调用位置不变
 function drawPixelGun(cx, cy, sc) {
-  function B(x, y, w, h, col) { ctx.fillStyle = col; ctx.fillRect(Math.round(cx + x * sc), Math.round(cy + y * sc), Math.round(w * sc), Math.round(h * sc)); }
-  var K = '#0c0c10', D = '#2a2a32', E = '#3a3a44', G = '#585862', T = '#40e8d8', TD = '#0e7a6e', Y = '#c2a414', YD = '#7a6a0c', O = '#6c6c10', R = '#e0503c';
-  B(29, 2, 1, 9, T);                       // 青色装饰天线（先画，被枪身压边）
-  // 枪托（橄榄色，阶梯收窄）
-  B(29, 4, 3, 6, O); B(32, 5, 3, 4, O); B(35, 6, 1, 3, O); B(29, 3, 3, 1, K);
-  // 机匣主体（黑描边 + 暗铁 + 顶部高光）
-  B(14, 3, 15, 8, K); B(15, 4, 13, 6, D); B(15, 4, 13, 1, E);
-  // 荧光青能量槽
-  B(18, 6, 5, 2, T); B(18, 7, 5, 1, TD);
-  // 瞄具 + 瞄具天线
-  B(19, 0, 7, 3, K); B(20, 1, 5, 1, G); B(28, 0, 1, 4, T);
-  // 握把
-  B(23, 11, 3, 5, K); B(24, 11, 2, 4, D);
-  // 弹匣（金色，底部加深）
-  B(15, 11, 1, 5, K); B(16, 11, 4, 5, Y); B(16, 14, 4, 2, YD);
-  // 暗金长枪管（双色）
-  B(4, 6, 12, 2, Y); B(4, 7, 12, 1, YD);
-  // 枪口消音器 + 红点
-  B(0, 5, 4, 4, K); B(0, 5, 4, 1, E); B(-1, 6, 1, 1, R); B(-1, 8, 1, 1, R);
+  function R(x, y, w, h, r, col, line, lw, rot) {
+    var X = cx + x * sc, Y = cy + y * sc, W = w * sc, H = h * sc;
+    if (rot) { ctx.save(); ctx.translate(X + W / 2, Y + H / 2); ctx.rotate(rot); ctx.translate(-(X + W / 2), -(Y + H / 2)); }
+    card(X, Y, W, H, r * sc, col, line, lw);
+    if (rot) ctx.restore();
+  }
+  function VG(x, y, w, h, a, b) {
+    var g = ctx.createLinearGradient(cx + x * sc, cy + y * sc, cx + x * sc, cy + (y + h) * sc);
+    g.addColorStop(0, a); g.addColorStop(1, b); return g;
+  }
+  ctx.save();
+  // 柔和落地投影
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.beginPath(); ctx.ellipse(cx + 18 * sc, cy + 16.6 * sc, 17 * sc, 1.15 * sc, 0, 0, Math.PI * 2); ctx.fill();
+  // 枪托：橄榄色圆角块 + 托底 + 高光
+  R(28.6, 3.4, 7.6, 6.8, 1.1, VG(28.6, 3.4, 7.6, 6.8, '#8a8f4a', '#4d5424'), '#161a12', sc * 0.18);
+  R(29.4, 4.3, 5.8, 0.9, 0.42, 'rgba(225,235,165,0.28)');
+  R(34.8, 6.2, 1.6, 2.8, 0.6, '#3c4420', '#161a12', sc * 0.14);
+  // 暗金长枪管 + 上缘高光
+  R(3.6, 5.7, 12.8, 2.6, 1.1, VG(3.6, 5.7, 12.8, 2.6, '#e6c65a', '#8a7414'), '#1a1608', sc * 0.16);
+  R(4.6, 6.0, 11.2, 0.55, 0.28, 'rgba(255,240,170,0.55)');
+  // 枪口消音器 + 红色指示点
+  R(-0.6, 4.9, 4.6, 4.2, 1.3, VG(-0.6, 4.9, 4.6, 4.2, '#4a505c', '#191d24'), '#0d0f12', sc * 0.18);
+  R(0.1, 5.4, 3.2, 0.5, 0.25, 'rgba(190,205,225,0.5)');
+  ctx.fillStyle = '#e0503c';
+  ctx.beginPath(); ctx.arc(cx - 0.3 * sc, cy + 6.4 * sc, sc * 0.32, 0, Math.PI * 2); ctx.fill();
+  // 机匣：深色圆角描边 + 金属渐变 + 上下高光 / 阴影
+  R(13.6, 2.8, 15.6, 8.4, 1.5, VG(13.6, 2.8, 15.6, 8.4, '#454b58', '#1d2129'), '#0d1014', sc * 0.2);
+  R(14.8, 3.5, 13.0, 0.9, 0.45, 'rgba(160,180,205,0.34)');
+  R(14.6, 9.7, 12.6, 0.7, 0.35, 'rgba(0,0,0,0.35)');
+  R(24.4, 4.3, 3.4, 0.45, 0.22, 'rgba(180,200,220,0.22)');
+  R(24.4, 5.4, 3.4, 0.45, 0.22, 'rgba(180,200,220,0.22)');
+  // 荧光青能量槽（柔光）
+  ctx.shadowColor = '#40e8d8'; ctx.shadowBlur = sc * 0.9;
+  R(17.6, 5.6, 5.8, 2.4, 1.0, VG(17.6, 5.6, 5.8, 2.4, '#7dfff0', '#12998a'));
+  ctx.shadowBlur = 0;
+  R(18.4, 6.0, 4.0, 0.55, 0.28, 'rgba(230,255,250,0.65)');
+  // 瞄具 + 青色天线
+  R(18.8, -0.4, 7.4, 3.2, 1.0, VG(18.8, -0.4, 7.4, 3.2, '#4c5460', '#1b1e24'), '#0d1014', sc * 0.16);
+  R(20.0, 0.5, 5.0, 0.7, 0.35, 'rgba(180,200,220,0.42)');
+  R(28.0, -0.8, 1.0, 4.2, 0.45, '#40e8d8');
+  // 握把：略带倾角的圆角块 + 掌心高光
+  R(22.6, 10.6, 3.4, 5.6, 1.1, VG(22.6, 10.6, 3.4, 5.6, '#3b414c', '#171a20'), '#0d1014', sc * 0.16, -0.16);
+  R(23.4, 11.2, 1.0, 3.6, 0.5, 'rgba(170,185,205,0.25)', null, 0, -0.16);
+  // 金色弹匣：渐变 + 底部加深 + 顶端高光
+  R(14.8, 10.8, 4.6, 5.6, 1.0, VG(14.8, 10.8, 4.6, 5.6, '#e6c555', '#8a6f10'), '#171408', sc * 0.16, 0.10);
+  R(15.3, 14.2, 3.7, 1.7, 0.7, 'rgba(60,45,8,0.42)', null, 0, 0.10);
+  R(15.4, 11.6, 3.2, 0.6, 0.3, 'rgba(255,240,170,0.5)', null, 0, 0.10);
+  ctx.restore();
 }
 /* ===================== 3D 战术行动（越肩 TPS） ===================== */
 // 出击配装页：进图前在大厅选好最多 2 把枪，战斗中不能再换未携带的枪
 function drawTpsLoadout() {
   arenaBg();
-  txt('出 击 配 装 · 3D 战术行动', VW / 2, 54, '#e0a04a', 34, 'center');
-  txt('进图前最多带 2 把枪；战斗中只能用 1 / 2 或滚轮在这两把之间切换', VW / 2, 86, '#e8e0c0', 14, 'center');
-  txt('先点上方槽位选中，再点下方枪械装入（同一把枪不能占两个槽）· 配件在「枪箱 · 改枪台」调整', VW / 2, 108, '#9a948a', 12, 'center');
+  txt('出 击 配 装 · 3D 战术行动', VW / 2, 44, '#e0a04a', 32, 'center');
+  txt('进图前最多带 2 把枪，并选好护甲与武器背包；3D 内 ESC 暂停也能改装备', VW / 2, 76, '#e8e0c0', 14, 'center');
+  txt('先点上方槽位选中，再点下方枪械装入（同一把枪不能占两个槽）· 配件在「枪箱 · 改枪台」调整', VW / 2, 98, '#9a948a', 12, 'center');
   tpsPickBtns = [];
 
-  // 两个槽位：点击选中，右下角「卸下」清空
-  var sw = 340, sh = 92, sy = 128, sgap = 24, sx0 = (VW - sw * 2 - sgap) / 2;
+  // 两个枪槽：点击选中，右下角「卸下」清空
+  var sw = 340, sh = 76, sy = 110, sgap = 24, sx0 = (VW - sw * 2 - sgap) / 2;
   for (var i = 0; i < 2; i++) {
     (function (idx) {
       var bx = sx0 + idx * (sw + sgap), by = sy;
       var sel = tpsPickSlot === idx, wk = tpsPick[idx], w = wk && WEAPONS[wk];
       var hov = mouse.x > bx && mouse.x < bx + sw && mouse.y > by && mouse.y < by + sh;
-      rr(bx, by, sw, sh, sel ? '#2a2014' : (hov ? '#241812' : '#16100e'));
-      rr(bx, by, sw, 3, sel ? '#e0a04a' : '#5a4630');
+      card(bx, by, sw, sh, 9, sel ? '#2a2014' : (hov ? '#241812' : '#16100e'));
+      rr(bx, by + 2, sw, 3, sel ? '#e0a04a' : '#5a4630');
       if (sel) { ctx.strokeStyle = '#e0a04a'; ctx.lineWidth = 2; ctx.strokeRect(bx + 1, by + 1, sw - 2, sh - 2); }
       txt('槽位 ' + (idx + 1) + (idx === 0 ? ' · 主武器' : ' · 副武器') + (sel ? '  ◀ 已选中' : ''),
-          bx + 14, by + 24, sel ? '#ffd890' : '#9a948a', 14, 'left');
-      txt(w ? w.name : '（空 · 点下方枪械装入）', bx + 14, by + 53, w ? '#f2efe8' : '#6a645c', 20, 'left');
+          bx + 14, by + 22, sel ? '#ffd890' : '#9a948a', 13, 'left');
+      txt(w ? w.name : '（空 · 点下方枪械装入）', bx + 14, by + 47, w ? '#f2efe8' : '#6a645c', 19, 'left');
       if (w) {
         var st = gunModStats(wk);
         txt((w.kind === 'pistol' ? '手枪' : '主武器') + ' · ' + Math.max(1, st.zoom || 1) + '× 镜 · 腰射 ' + st.hipPct + '%',
-            bx + 14, by + 77, '#9ab08a', 12, 'left');
+            bx + 14, by + 67, '#9ab08a', 11, 'left');
       }
-      var ux = bx + sw - 90, uy = by + sh - 34, uw = 78, uh = 24;
+      var ux = bx + sw - 90, uy = by + sh - 30, uw = 78, uh = 22;
       var uhov = mouse.x > ux && mouse.x < ux + uw && mouse.y > uy && mouse.y < uy + uh;
-      rr(ux, uy, uw, uh, uhov ? '#3a1a1a' : '#241414');
-      txt('卸下', ux + uw / 2, uy + 17, uhov ? '#fff' : '#b09080', 12, 'center');
+      card(ux, uy, uw, uh, 6, uhov ? '#3a1a1a' : '#241414');
+      txt('卸下', ux + uw / 2, uy + 16, uhov ? '#fff' : '#b09080', 12, 'center');
       tpsPickBtns.push({ r: [ux, uy, uw, uh], cb: function () { tpsPick[idx] = null; tpsPickSlot = idx; saveTpsPick(); } });
-      tpsPickBtns.push({ r: [bx, by, sw, sh - 36], cb: function () { tpsPickSlot = idx; } });
+      tpsPickBtns.push({ r: [bx, by, sw, sh - 32], cb: function () { tpsPickSlot = idx; } });
     })(i);
   }
 
   // 7 把枪：点击装入选中的槽位；显示当前倍镜倍率与腰射精度
-  var keys = tpsGunKeys(), cols = 4, cw = 200, ch = 76, cg = 12;
-  var gx0 = (VW - cols * cw - (cols - 1) * cg) / 2, gy0 = 238;
+  var keys = tpsGunKeys(), cols = 4, cw = 200, ch = 58, cg = 8;
+  var gx0 = (VW - cols * cw - (cols - 1) * cg) / 2, gy0 = 194;
   for (var j = 0; j < keys.length; j++) {
     (function (wk) {
       var w = WEAPONS[wk];
       var bx = gx0 + (j % cols) * (cw + cg), by = gy0 + Math.floor(j / cols) * (ch + cg);
       var inSlot = tpsPick.indexOf(wk);
       var hov = mouse.x > bx && mouse.x < bx + cw && mouse.y > by && mouse.y < by + ch;
-      rr(bx, by, cw, ch, inSlot >= 0 ? '#241c12' : (hov ? '#241812' : '#16100e'));
-      rr(bx, by, cw, 2, inSlot >= 0 ? '#e0a04a' : (hov ? '#a0523c' : '#4a3a2a'));
-      txt(w.name, bx + 12, by + 28, inSlot >= 0 ? '#f0c878' : (hov ? '#fff' : '#e8e0c0'), 17, 'left');
+      card(bx, by, cw, ch, 8, inSlot >= 0 ? '#241c12' : (hov ? '#241812' : '#16100e'));
+      rr(bx, by + 2, cw, 2, inSlot >= 0 ? '#e0a04a' : (hov ? '#a0523c' : '#4a3a2a'));
+      txt(w.name, bx + 12, by + 25, inSlot >= 0 ? '#f0c878' : (hov ? '#fff' : '#e8e0c0'), 16, 'left');
       var st = gunModStats(wk);
       txt((w.kind === 'pistol' ? '手枪' : '主武器') + ' · ' + Math.max(1, st.zoom || 1) + '× 镜 · 腰射 ' + st.hipPct + '%',
-          bx + 12, by + 50, '#9a948a', 11, 'left');
+          bx + 12, by + 46, '#9a948a', 11, 'left');
       txt(inSlot >= 0 ? '已在槽位 ' + (inSlot + 1) : '装入槽位 ' + (tpsPickSlot + 1),
-          bx + cw - 12, by + 28, inSlot >= 0 ? '#9fc08a' : '#6a645c', 11, 'right');
+          bx + cw - 12, by + 25, inSlot >= 0 ? '#9fc08a' : '#6a645c', 11, 'right');
       tpsPickBtns.push({ r: [bx, by, cw, ch], cb: function () { tpsEquipToSlot(wk); } });
     })(keys[j]);
   }
 
+  // 出击装备：护甲等级 / 武器背包等级（圆角按钮，选中高亮，点击即写入本地存档并同步到任务参数）
+  txt('出 击 装 备（护甲抵挡子弹 · 背包决定血包 / 弹夹等物资容量）', VW / 2, 330, '#e0a04a', 14, 'center');
+  var eqRows = [
+    { key: 'armor', label: '护 甲', opts: TPS_ARMOR_OPTS, names: ['无护甲', '一级 · 挡 5 发', '二级 · 挡 10 发', '三级 · 挡 20 发'] },
+    { key: 'bag', label: '武器背包', opts: TPS_BAG_OPTS, names: ['0 级 · 2 格', '2 级 · 6 格', '4 级 · 10 格', '6 级 · 14 格'] }
+  ];
+  for (var er = 0; er < eqRows.length; er++) {
+    (function (row, ry) {
+      txt(row.label, 42, ry + 19, '#c8c0a8', 14, 'left');
+      for (var oi = 0; oi < row.opts.length; oi++) {
+        (function (v, nm, xx) {
+          var ow = 188, oh = 26, sel = tpsGear[row.key] === v;
+          var hov = mouse.x > xx && mouse.x < xx + ow && mouse.y > ry && mouse.y < ry + oh;
+          card(xx, ry, ow, oh, 8, sel ? '#3e2a12' : (hov ? '#2c2014' : '#17120e'));
+          if (sel) { ctx.strokeStyle = '#e0a04a'; ctx.lineWidth = 1.5; ctx.strokeRect(xx + 1, ry + 1, ow - 2, oh - 2); }
+          txt(nm, xx + ow / 2, ry + 18, sel ? '#ffd890' : (hov ? '#eee0c0' : '#9a948a'), 12, 'center');
+          tpsPickBtns.push({ r: [xx, ry, ow, oh], cb: function () {
+            setTpsGear(row.key === 'armor' ? v : tpsGear.armor, row.key === 'bag' ? v : tpsGear.bag);
+          } });
+        })(row.opts[oi], row.names[oi], 150 + oi * 198);
+      }
+    })(eqRows[er], 342 + er * 34);
+  }
+
   var lo = tpsPickList(), nm = [];
   for (var q = 0; q < lo.length; q++) nm.push((q + 1) + ' ' + WEAPONS[lo[q]].name);
-  txt('当前配装：' + nm.join('   /   ') + (lo.length < 2 ? '（第二槽空着也能出击）' : ''),
-      VW / 2, 420, '#9fc08a', 13, 'center');
-  var bw = 260, bh = 46, bx1 = VW / 2 - bw - 12, by1 = 440;
+  txt('当前配装：' + nm.join('   /   ') + '　|　' + tpsGearName(), VW / 2, 426, '#9fc08a', 13, 'center');
+  var bw = 260, bh = 44, bx1 = VW / 2 - bw - 12, by1 = 442;
   var h1 = mouse.x > bx1 && mouse.x < bx1 + bw && mouse.y > by1 && mouse.y < by1 + bh;
-  rr(bx1, by1, bw, bh, h1 ? '#3a2414' : '#241a10'); rr(bx1, by1, bw, 3, '#e0a04a');
-  txt('开 始 3D 战 术 行 动', bx1 + bw / 2, by1 + 30, h1 ? '#fff' : '#f0d8a0', 18, 'center');
+  card(bx1, by1, bw, bh, 9, h1 ? '#3a2414' : '#241a10'); rr(bx1, by1 + 2, bw, 3, '#e0a04a');
+  txt('开 始 3D 战 术 行 动', bx1 + bw / 2, by1 + 29, h1 ? '#fff' : '#f0d8a0', 18, 'center');
   tpsPickBtns.push({ r: [bx1, by1, bw, bh], tpsStart: true, cb: function () { enterTPS({ level: 0, label: '自由出击' }); } });
   var bx2 = VW / 2 + 12, bw2 = 140;
   var h2 = mouse.x > bx2 && mouse.x < bx2 + bw2 && mouse.y > by1 && mouse.y < by1 + bh;
-  rr(bx2, by1, bw2, bh, h2 ? '#241812' : '#1a120e'); rr(bx2, by1, bw2, 2, '#5a4630');
-  txt('返回首页', bx2 + bw2 / 2, by1 + 29, h2 ? '#fff' : '#9a948a', 16, 'center');
+  card(bx2, by1, bw2, bh, 9, h2 ? '#241812' : '#1a120e'); rr(bx2, by1 + 2, bw2, 2, '#5a4630');
+  txt('返回首页', bx2 + bw2 / 2, by1 + 28, h2 ? '#fff' : '#9a948a', 16, 'center');
   tpsPickBtns.push({ r: [bx2, by1, bw2, bh], cb: function () { state = 'home'; } });
-  txt('配装写入本地存档，下次进游戏自动沿用 · 战斗中无法换成未携带的枪', VW / 2, 512, '#6a645c', 12, 'center');
+  txt('配装写入本地存档，下次进游戏自动沿用 · 战斗中站在补给点上按空格可开物资箱', VW / 2, 512, '#6a645c', 12, 'center');
 }
 function enterTPS(opts) {
   if (!window.TPS3D || !TPS3D.ready) { bannerText = '3D 模式未就绪'; bannerT = 1600; return; }
@@ -1444,7 +1549,7 @@ function drawHome() {
   }
   // 右侧：像素武器原画 + 武器名（留白充足）
   drawPixelGun(VW * 0.50, 170, 9);
-  txt('"青 锋"', VW * 0.72, 356, '#e8e4dc', 26, 'center');
+  txt('"青 锋"', VW * 0.67, 352, '#e8e4dc', 26, 'center');
 
   // 标题（左上，粗体大字 + 小字版本行，层级分明）
   txt('枪 林 弹 雨', 64, 116, '#f2efe8', 64, 'left');
@@ -1479,9 +1584,8 @@ function drawHome() {
     txt('退出登录', lbx + lbw / 2, lby + 20, lhov ? '#fff' : '#9a8a84', 13, 'center');
     homeBtns.push({ r: [lbx, lby, lbw, lbh], cb: function () { loginName = ''; loginToken = ''; loginFields = { name: '', account: '', password: '' }; try { localStorage.removeItem('gf_token'); localStorage.removeItem('gf_name'); } catch (e) {} state = 'login'; } });
   }
-  // 底部说明小字（细体，信息层级最低）
-  txt('难度在「商城选好装备后」再选择（商城右下角「选择难度」）', VW / 2, VH - 46, '#6a645c', 12, 'center');
-  txt('全模式统一越肩 3D · 目标：打掉复活桩阻止增援，尽可能久地生存', VW / 2, VH - 24, '#6a645c', 12, 'center');
+  // 底部说明小字（合成一行，避免与菜单最后一项挤在一起）
+  txt('全模式统一越肩 3D · 商城右下角选难度 · 目标：打掉复活桩阻止增援', VW / 2, VH - 20, '#8a8074', 12, 'center');
 
   if (showHelp) {
     rr(120, 80, VW - 240, VH - 160, '#0c1a0c');
@@ -1790,17 +1894,25 @@ function drawShop() {
       var can = !owned && !full && player.coins >= price;
       var col = i % 4, row = Math.floor(i / 4);
       var x = bx + col * (bw + gap), y = cy0 + 20 + row * (bh + 10);
-      rr(x, y, bw, bh, owned ? '#241812' : (can ? '#16100e' : '#14100c'));
-      rr(x, y, bw, 3, owned ? '#e0a04a' : (can ? '#e0523c' : '#1a120e'));
-      // 武器像素贴图 + 左下角名称标签
+      card(x, y, bw, bh, 10, owned ? '#241812' : (can ? '#16100e' : '#14100c'),
+           owned ? '#6a4a28' : (can ? '#5a2a20' : '#2a201a'), 1);
+      card(x + 1, y + 1, bw - 2, 3, 1.5, owned ? '#e0a04a' : (can ? '#e0523c' : '#1a120e'));
+      // 武器贴图：亮色渐变底衬 + 高质量平滑缩放；提亮深色像素线条，避免缩成糊影
+      var bg = ctx.createLinearGradient(0, y + 6, 0, y + 36);
+      bg.addColorStop(0, 'rgba(150,168,184,0.20)'); bg.addColorStop(1, 'rgba(24,30,36,0.32)');
+      card(x + 8, y + 6, bw - 16, 30, 8, bg);
       var gi = GUN_IMG[wk];
       if (gi && gi.complete && gi.naturalWidth) {
         var gsc = Math.min((bw - 36) / gi.naturalWidth, 34 / gi.naturalHeight);
         var gdw = gi.naturalWidth * gsc, gdh = gi.naturalHeight * gsc;
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 2;
+        ctx.filter = 'brightness(1.75) contrast(1.12)';
         ctx.drawImage(gi, x + (bw - gdw) / 2, y + 3 + (34 - gdh) / 2, gdw, gdh);
+        ctx.restore();
       }
       // 左下角名称条（贴图左下）
-      rr(x + 4, y + 27, Math.min(bw - 8, w.name.length * 14 + 16), 15, 'rgba(8,12,8,0.82)');
+      card(x + 4, y + 27, Math.min(bw - 8, w.name.length * 14 + 16), 15, 5, 'rgba(8,12,8,0.82)');
       txt(w.name, x + 8, y + 38, owned ? '#e0a04a' : '#f0e8c8', 12, 'left');
       txt('伤害 ' + w.dmg + (w.pellets > 1 ? '×' + w.pellets : '') + ' · 弹匣 ' + w.mag, x + bw / 2, y + 57, '#9a948a', 11, 'center');
       if (owned) txt('✔ 已拥有', x + bw / 2, y + 73, '#e0a04a', 14, 'center');
@@ -2246,7 +2358,7 @@ var MANUAL_PAGES = [
     '左键开火、右键开镜、R 换弹；1 / 2 或滚轮在携带的两把枪之间切换',
     'T 切第一人称 / 越肩视角；Q 左侧头、E 右侧头；V 检视、J 经典检视、X 侧瞄',
     '出发前在大厅「出击配装」选最多 2 把枪，配件在「枪箱 · 改枪台」调整',
-    'ESC 暂停并显示鼠标；生命上限 1000，捡补给包备弹 +50、生命 +200'
+    'ESC 暂停并显示鼠标；生命上限 1000；站在补给点上 50% 回 100 血、50% +50 备弹'
   ]},
   { t: '第 2 页 · 战斗与伤害', lines: [
     '选关与难度只影响敌方强度、复活桩布点；18 张关卡地图与选关界面保持不变',
@@ -2262,10 +2374,12 @@ var MANUAL_PAGES = [
     '商城（保留）：买枪 / 弹药 / 防具 / 血包 / 手雷 / 胸挂等物资',
     '仓库（保留）：跨关存枪与变卖物，右键直接卖出换金币',
     '商城左下新增「背包」入口，可整理武器栏与物资；ESC 返回商城',
-    '出击配装最多 2 把，战斗内只能在这两把之间切换，要换枪请回大厅',
+    '出击配装最多 2 把枪，另可选护甲（0–3 级）与武器背包（0/2/4/6 级）；3D 暂停菜单也能改',
+    '护甲每发抵挡 65% 伤害；背包等级决定血包 / 弹夹容量；战斗内只能在携带的两把枪之间切换',
     '枪箱 · 改枪台：7 改枪位 / 43 配件 / 10 项属性，配置写入本地存档',
     '商城右下角可选难度；所选关卡与难度一起带进 3D 战场',
-    '击杀必掉补给包：靠近自动拾取，备弹 +50、生命 +200（不超过 1000）'
+    '击杀必掉补给点：站上去 50% 回 100 血 / 50% +50 备弹；包不消失，按空格跳跃开物资箱',
+    '物资箱可开出枪 / 护甲 / 子弹 / 血包 / 弹夹等；F 用血包、G 用快速弹夹'
   ]},
   { t: '第 4 页 · 3D 战术行动操作', lines: [
     '2D 版本已彻底删除：出击配装 / 老兵开战 / 选关 / 跑酷 / 1V1 / 商城开战全部进同一 3D 战场',
@@ -2280,7 +2394,8 @@ var MANUAL_PAGES = [
     '开局随机出现 3 座红色复活桩，同时一并出现 13 名敌人，随机复活在各桩四周',
     '每座桩每 3 秒增援 1 名敌人（全场活敌上限 18）；把桩打掉该桩即停止刷怪，HUD 显示剩余桩数',
     '集装箱、木箱均为实体，撞上贴墙滑行；地面与远景无限延展可一直走',
-    '击杀必掉补给包，靠近自动拾取备弹 +50 且生命 +200；生命归零弹出结算并可退出'
+    '击杀必掉补给点且拾取后不消失、继续在地上旋转；站上去按空格跳跃开箱，冷却 3 秒可再开',
+    '3D 暂停菜单「装备配置」可即时换护甲 / 背包；生命归零弹出结算并可退出'
   ]},
   { t: '第 5 页 · 模式与社交', lines: [
     '选关：18 张战役地图与跑酷阶保留，选完进同一套越肩 3D 战场',
@@ -3327,6 +3442,7 @@ try { var _t = localStorage.getItem('gf_token'); var _n = localStorage.getItem('
 initFriends();                  // 载入/初始化好友列表（含在线/离线状态，持久化到 localStorage）
 loadLoginHistory();             // 载入登录历史（右侧面板，名称/账号/密码打码显示）
 loadTpsPick();                  // 载入 3D 出击配装（最多 2 把枪，进图前在大厅选定）
+loadTpsGear();                  // 载入 3D 出击装备（护甲 / 武器背包）
 if (typeof window !== 'undefined' && window.addEventListener) {
   // 关闭/刷新页面时向真实后端上报离线（best-effort）
   window.addEventListener('beforeunload', function () { reportPresence('offline'); });
