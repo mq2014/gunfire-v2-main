@@ -545,7 +545,7 @@ Cloudflare Pages Functions（/api/*，20 个路由）
 | `cdp_rounded.mjs` | 圆润人物与界面、模型自检、三段部位伤害、补给点掉落（14 项） | **14/14 通过，0 JS 异常** |
 | `cdp_heal200.mjs` | 已废弃：依赖 2D 时代 `tryPickup()` / `stepDrops()`，补给校验已迁到 `cdp_quality_loot.mjs` | — |
 
-其他验收：`node --check tps3d.js` 与 `index.html` 内联脚本 `new Function()` 语法校验通过；截图人工核对 3D 人物、1920×1080 画质、复活桩计数、补给点开箱提示、配装 2/2；线上 `index.html` 核对 `battle3dScript:false / tpsgl:true / glCanvas:false / tpsMission:true / statePlay:false`；基线提交 `58cfda4` 已推 `origin/main`，v2.1 增量的提交见第 11 节。
+其他验收：`node --check tps3d.js` 与 `index.html` 内联脚本 `new Function()` 语法校验通过；截图人工核对 3D 人物、1920×1080 画质、复活桩计数、补给点开箱提示、配装 2/2；线上 `index.html` 核对 `battle3dScript:false / tpsgl:true / glCanvas:false / tpsMission:true / statePlay:false`；基线提交 `58cfda4` 与本轮增量提交 `978082b` 均已推 `origin/main`，GitHub API 核对远端 HEAD 一致。
 
 ---
 
@@ -599,5 +599,7 @@ Cloudflare Pages Functions（/api/*，20 个路由）
 | 站在上面跳打开箱子 | 空格先 `openCrate(T.crateNear)` 再照常起跳；`CRATE_LOOT` 六类奖励，冷却 3s | `bindInput()` / `openCrate() / grantLoot()` |
 | 3D 内可选护甲 / 武器背包 | `tpsGear` + `gf_tps_gear` + `tpsMission.armor/bag`；配装页与暂停菜单「装备配置」双入口 | `drawTpsLoadout() / setTpsGear() / setGear() / syncGear() / drawPauseMenu()` |
 | 护甲减伤与消耗品 | 护甲每发抵挡 65% 伤害；`F` 血包、`G` 快速弹夹，容量 `2 + bag×2` | `hurtPlayer() / useMedkit() / useMag() / bagRoomLeft()` |
+
+**上线**：提交 `978082b feat: 2x 高画质超采样、出击护甲/武器背包、50/50 补给点与空格开物资箱（含 PRD 与圆润化界面）` 已推 `origin/main`，GitHub Pages 在线版 `https://mq2014.github.io/gunfire-v2-main/index.html?v=20261220hq` 已核对含 `HUD_SCALE` / `setTpsGear` / `RENDER_SCALE` / `crateRoll` / `healFromPickup(100)`。官网与 WorkBuddy 分享版仍是独立部署，未同步。
 
 回归结果：`cdp_quality_loot.mjs` 18/18、`cdp_full3d.mjs` 22/22、`cdp_rounded.mjs` 14/14、`cdp_spires.mjs` 11/11、`cdp_loadout_ads.mjs` 11/11，全部 0 个 JS 异常。新增 `freezeEnemies()` 调试开关与 `cdp_loadout_ads.mjs` 的同步帧推进，解决高画质下 headless 软渲染帧率对时序类断言的干扰。
