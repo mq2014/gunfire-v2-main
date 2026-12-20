@@ -92,13 +92,13 @@
 **直接复制下方链接到浏览器打开，在登录页点击「游客试玩（免登录）」即可游玩：**
 
 ```
-https://mq2014.github.io/gunfire-v2-main/index.html?v=20261220hq
+https://rainofbullets.aicreatehome.com/
 ```
 
 备用链接：
 
-- [枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/)（Cloudflare Pages 独立部署，已替代原 2D 站点；需单独同步才含本轮改动）
 - [GitHub Pages 在线版](https://mq2014.github.io/gunfire-v2-main/index.html?v=20261220hq)（随 `main` 分支自动更新，当前为含「2× 高画质 / 护甲与武器背包选择 / 补给点 50/50 / 空格开物资箱 / 2D 彻底删除 / 全模式统一越肩 3D」的最新版）
+- [枪林弹雨 3D 官网](https://rainofbullets.aicreatehome.com/)（Cloudflare Pages 独立部署，已替代原 2D 站点，已于 2026-12-20 同步到与 `main` 分支一致的 v2.1 最新版）
 - [WorkBuddy 应用分享版](https://gunfire-3d-tps.app.workbuddy.host/?sharecode=2Y6BAGVCBK&v=20261206reload3)（独立部署，需重新发布后才会同步最新改动）
 
 > 链接已带版本号以绕过缓存；若预览面板仍是旧画面，请用新链接在浏览器新标签页打开，或按 `Ctrl + F5`（Mac：`Cmd + Shift + R`）强制刷新。
